@@ -1,0 +1,63 @@
+"""Watch one Studio job directory and preserve complete sliced packages."""
+import argparse
+import json
+import shutil
+import time
+from pathlib import Path
+from zipfile import BadZipFile, ZipFile
+
+from .slices import PLATE
+from .store import open_store
+
+
+def capture(store, root, path, stat):
+    stamp = (str(path), stat.st_mtime_ns, stat.st_size)
+    if store.db.execute("SELECT 1 FROM studio_packages WHERE file=? AND modified=? AND size=?", stamp).fetchone():
+        return
+    with ZipFile(path) as z:
+        if not any(PLATE.fullmatch(name) for name in z.namelist()):
+            return
+    if shutil.disk_usage(store.root).free < stat.st_size + 256 * 1024**2:
+        raise OSError("保存切片的磁盘空间不足")
+    with path.open("rb") as f:
+        key = store.put(f, stat.st_size)
+    if path.stat().st_mtime_ns != stat.st_mtime_ns:
+        raise ValueError("切片仍在写入")
+    plates = store.index_package(key)
+    with store.db:
+        store.db.execute("INSERT OR IGNORE INTO studio_packages VALUES(?,?,?,?,?,?)",
+                         (*stamp, key, str(root), time.time()))
+    print(json.dumps({"package": key, "plates": list(plates), "bytes": stat.st_size}), flush=True)
+
+
+def run(store, root):
+    store.db.execute("""CREATE TABLE IF NOT EXISTS studio_packages(
+        file TEXT, modified INTEGER, size INTEGER, package TEXT, folder TEXT, captured REAL,
+        PRIMARY KEY(file,modified,size))""")
+    seen = {}
+    print("watching", root, flush=True)
+    while not (store.root / "停止切片监听").exists():
+        for path in root.glob("*.3mf"):
+            if path.name.endswith("_config.3mf"):
+                continue
+            try:
+                st = path.stat()
+                generation = (st.st_size, st.st_mtime_ns)
+                if seen.get(path) == generation:
+                    continue
+                capture(store, root, path, st)
+                seen[path] = generation
+            except (OSError, BadZipFile, ValueError):
+                continue
+        time.sleep(0.6)
+
+
+if __name__ == "__main__":
+    cli = argparse.ArgumentParser()
+    cli.add_argument("metadata", type=Path)
+    cli.add_argument("--data", default="运行数据")
+    args = cli.parse_args()
+    if not args.metadata.is_dir():
+        cli.error("Studio 作业的 Metadata 目录不存在")
+    with open_store(args.data) as store:
+        run(store, args.metadata.resolve())

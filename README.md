@@ -18,6 +18,25 @@ python -m a1risk score "D:\切片\样件.gcode.3mf"
 
 ## 持续采集
 
+### Windows 首单直连验收
+
+可在同一局域网内直接读取一台 A1。需要有效的打印机访问码、Bambu Studio 所带的打印机 CA 证书和位于 PATH 的 ffprobe。在仓库目录用 `python -m pip install ".[windows-recorder]"` 安装可选依赖。配对窗口将访问码保存到当前 Windows 用户的凭据管理器。
+
+以下命令分别在同一工作目录运行。将参数替换为目标地址、Studio 当前工程备份内实际含隐藏 G-code 的 Metadata 目录，以及已安装 Studio 的证书路径。保持采集端在线。
+
+```powershell
+python -m a1risk.pair <A1地址>
+python -m a1risk.studio_capture "<当前工程的Metadata目录>"
+python -m a1risk.acceptance --host <A1地址> --ca "<Studio安装目录>\resources\cert\printer.cer" --metadata "<当前工程的Metadata目录>"
+python -m a1risk.acceptance_status
+```
+
+看到“可以发送”后，在 Studio 选择已配对的设备并勾选延时摄影。采集器保留发送包，将卡上 3MF 内的盘号和刀路摘要与本机捕获的包核对，并在运行结束后检查新增录像。验收通过需同时满足实打状态已结束、刀路一致、录像唯一且大小稳定、ffprobe 可读取视频流和时长。读取过程中保留 SD 卡原件。连续监控 AVI 与本次验收使用的延时摄影是两种录像来源。
+
+进度写入数据目录中的 `首单验收.json`。此入口跟踪一单，中断后可用相同参数继续；换任务请使用独立的 `--data` 目录。仅有本机切片、缺少卡上任务包、录制未开启或视频有多个候选时，实机验收保持待核对。命令行采集器可用 Ctrl+C 结束，后台运行时可通过对应进程管理。
+
+### Bambuddy 同步
+
 已有 Bambuddy 实例并能查看 A1 的打印日志时，先做一次同步。示例中的地址、打印机 ID 和来源名称应对应自己的实例。启用认证的实例通过当前进程环境变量 `BAMBUDDY_API_KEY` 提供有权读取目标打印机、日志及附件的 API Key。
 
 ```powershell
