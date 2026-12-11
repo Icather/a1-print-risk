@@ -35,9 +35,15 @@ def run(store, root):
         file TEXT, modified INTEGER, size INTEGER, package TEXT, folder TEXT, captured REAL,
         PRIMARY KEY(file,modified,size))""")
     seen = {}
+    # Studio creates a sibling job directory when a new instance opens a part.
+    spool = next((p for p in root.parents if p.name == "bamboo_model"), None)
+    cutoff = time.time() - 600
     print("watching", root, flush=True)
     while not (store.root / "停止切片监听").exists():
-        for path in root.glob("*.3mf"):
+        dirs = {root}
+        if spool:
+            dirs.update(d for d in spool.glob("*/*/Metadata") if d.is_dir() and d.stat().st_mtime >= cutoff)
+        for path in (p for d in dirs for p in d.glob("*.3mf")):
             if path.name.endswith("_config.3mf"):
                 continue
             try:
@@ -45,7 +51,7 @@ def run(store, root):
                 generation = (st.st_size, st.st_mtime_ns)
                 if seen.get(path) == generation:
                     continue
-                capture(store, root, path, st)
+                capture(store, path.parent, path, st)
                 seen[path] = generation
             except (OSError, BadZipFile, ValueError):
                 continue
@@ -57,7 +63,7 @@ if __name__ == "__main__":
     cli.add_argument("metadata", type=Path)
     cli.add_argument("--data", default="运行数据")
     args = cli.parse_args()
-    if not args.metadata.is_dir():
+    if not args.metadata.is_dir() and not any(p.name == "bamboo_model" and p.is_dir() for p in args.metadata.parents):
         cli.error("Studio 作业的 Metadata 目录不存在")
     with open_store(args.data) as store:
         run(store, args.metadata.resolve())

@@ -49,8 +49,10 @@ def stem(value):
 
 
 def match_package(store, ftp, state, folder):
+    since = datetime.fromisoformat(state["ready_at"]).timestamp() if state.get("ready_at") else float("inf")
     rows = store.db.execute("""SELECT DISTINCT s.package,p.plate,p.toolpath FROM studio_packages s
-        JOIN plates p ON p.package=s.package WHERE folder=?""", (folder,)).fetchall()
+        JOIN plates p ON p.package=s.package WHERE folder=? OR (s.captured>=? AND s.modified>=?)""",
+        (folder,since,since * 1e9)).fetchall()
     if not rows:
         return
     report = state["report"]
