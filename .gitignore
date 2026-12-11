@@ -1,0 +1,17 @@
+__pycache__/
+*.py[cod]
+.venv/
+*.egg-info/
+dist/
+build/
+运行数据/
+*.3mf
+*.gcode
+*.mp4
+*.avi
+*.mkv
+*.mov
+*.sqlite*
+*.jsonl
+.env
+.env.*

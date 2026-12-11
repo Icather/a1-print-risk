@@ -1,0 +1,16 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "a1-print-risk"
+version = "0.1.0"
+description = "Pre-print feature extraction and run-level evidence for the Bambu Lab A1"
+requires-python = ">=3.11"
+dependencies = []
+
+[project.scripts]
+a1risk = "a1risk.__main__:main"
+
+[tool.setuptools]
+packages = ["a1risk"]
