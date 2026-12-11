@@ -53,7 +53,7 @@ def match_package(store, ftp, state, folder):
     rows = store.db.execute("""SELECT DISTINCT s.package,p.plate,p.toolpath FROM studio_packages s
         JOIN plates p ON p.package=s.package WHERE folder=? OR (s.captured>=? AND s.modified>=?)""",
         (folder,since,since * 1e9)).fetchall()
-    if not rows:
+    if not rows and not state.get("allow_device_file"):
         return
     report = state["report"]
     names = {stem(report[k]) for k in ("subtask_name", "gcode_file") if report.get(k)}
@@ -70,8 +70,16 @@ def match_package(store, ftp, state, folder):
             key = ftp.blob(store, path, inventory[path])
             plates = store.index_package(key)
             state.setdefault("remote", {})[path] = {str(n): p["gcode_sha256"] for n,p in plates.items()}
+            state.setdefault("remote_packages", {})[path] = key
             state.setdefault("checked", []).append(identity)
         remote = state["remote"][path]
+        if (state.get("allow_device_file") and len(named)==1 and path==named[0]
+                and posixpath.basename(path)==posixpath.basename(report.get("gcode_file",""))
+                and len(remote)==1 and path in state.get("remote_packages",{})):
+            n, toolpath = next(iter(remote.items()))
+            matched.add((state["remote_packages"][path], int(n), toolpath))
+            state["package_origin"] = "printer_reported_file"
+            continue
         for row in rows:
             plate = str(row["plate"])
             reported = re.search(r"plate_(\d+)\.gcode$", str(report.get("gcode_file", "")), re.I)
@@ -124,7 +132,7 @@ def record(store, s):
 def monitor(args):
     folder = str(args.metadata.resolve())
     with open_store(args.data) as store:
-        path = store.root / "首单验收.json"
+        path = store.root / ("连续采集.json" if args.live else "首单验收.json")
         s = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {
             "stage":"pairing", "created":now(), "report":{}, "folder":folder,"host":args.host}
         if s["folder"] != folder or s["host"] != args.host:
@@ -176,7 +184,15 @@ def monitor(args):
                                 files = packages(ftp)
                             s.update(stage="ready",before_video=videos,before_packages=files,ready_at=now())
                         elif s["stage"] == "pairing" and machine in ACTIVE:
-                            raise ValueError("设备已有任务运行，无法取得本单开打前的录像清单")
+                            if not args.live:
+                                raise ValueError("设备已有任务运行，无法取得本单开打前的录像清单")
+                            with Storage(args.host,code,ctx) as ftp:
+                                videos = ftp.timelapses()
+                            s.update(stage="printing",run=time.time_ns()//1000000,started=None,
+                                observed_at=now(),baseline_phase="during_print",before_video=videos,
+                                before_packages={},allow_device_file=True)
+                            record(store,s)
+                            due = 0
                         elif s["stage"] == "pairing" and not machine and time.monotonic()-connected_since > 30:
                             raise TimeoutError("已订阅但尚未读到打印机状态，请检查局域网访问权限")
                         elif s["stage"] in ("printing","collecting") and (not s.get("package") or s["stage"]=="collecting"):
@@ -188,6 +204,11 @@ def monitor(args):
                                     match_video(store,ftp,s)
                             if s.get("video") and s.get("package"):
                                 s["stage"]="accepted"
+                                if args.live:
+                                    save(store.root / f"实打_{s['run']}.json",s)
+                                    s = {"stage":"pairing","created":now(),"report":dict(s["report"]),
+                                         "source":source,"folder":folder,"host":args.host,"allow_device_file":True}
+                                    due = 0
                         s.pop("last_error",None)
                     except (OSError, ftplib.Error, ValueError, subprocess.SubprocessError) as exc:
                         s["last_error"] = str(exc)[:240]
@@ -207,13 +228,14 @@ if __name__ == "__main__":
     parser.add_argument("--ca",required=True,type=Path)
     parser.add_argument("--metadata",required=True,type=Path)
     parser.add_argument("--data",default="运行数据")
+    parser.add_argument("--live",action="store_true",help="接手正在进行的打印，归档后继续采集")
     args = parser.parse_args()
     while True:
         try:
             monitor(args)
             break
         except (OSError, ftplib.Error) as exc:
-            status = Path(args.data) / "首单验收.json"
+            status = Path(args.data) / ("连续采集.json" if args.live else "首单验收.json")
             state = json.loads(status.read_text(encoding="utf-8"))
             state["last_error"] = str(exc)[:240]
             save(status,state)

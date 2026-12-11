@@ -17,7 +17,7 @@ def capture(store, root, path, stat):
     with ZipFile(path) as z:
         if not any(PLATE.fullmatch(name) for name in z.namelist()):
             return
-    if shutil.disk_usage(store.root).free < stat.st_size + 256 * 1024**2:
+    if shutil.disk_usage(store.objects).free < stat.st_size + 256 * 1024**2:
         raise OSError("保存切片的磁盘空间不足")
     with path.open("rb") as f:
         key = store.put(f, stat.st_size)

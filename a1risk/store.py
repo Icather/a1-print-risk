@@ -42,6 +42,10 @@ class Store:
     def __init__(self, root):
         self.root = Path(root)
         self.objects = self.root / "objects"
+        self.original_objects = self.objects
+        location = self.root / "附件存储位置.txt"
+        if location.exists():
+            self.objects = Path(location.read_text(encoding="utf-8-sig").strip())
         self.objects.mkdir(parents=True, exist_ok=True)
         self.db = sqlite3.connect(self.root / "index.sqlite3", timeout=30)
         self.db.row_factory = sqlite3.Row
@@ -54,6 +58,9 @@ class Store:
         self.db.executescript(SCHEMA + "\nPRAGMA user_version=1;")
 
     def object_path(self, digest):
+        old = self.original_objects / digest[:2] / digest
+        if old.is_file():
+            return old
         return self.objects / digest[:2] / digest
 
     def put(self, stream, expected_length=None):

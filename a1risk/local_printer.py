@@ -90,7 +90,7 @@ class Storage(ftplib.FTP_TLS):
     def blob(self, store, path, size):
         if any(c in path for c in "\r\n\x00"):
             raise ValueError("文件名包含无效字符")
-        if shutil.disk_usage(store.root).free < size + 256 * 1024**2:
+        if shutil.disk_usage(store.objects).free < size + 256 * 1024**2:
             raise OSError("归档空间不足，保留 SD 卡文件以便重试")
         self.voidcmd("TYPE I")
         with self.transfercmd("RETR " + path) as sock, sock.makefile("rb") as f:
