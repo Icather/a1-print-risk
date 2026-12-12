@@ -4,7 +4,7 @@ import math
 
 import moderngl as gl
 import numpy as np
-from PySide6.QtCore import Qt, Signal
+from PySide6.QtCore import QPointF, Qt, Signal
 from PySide6.QtGui import QColor, QImage, QPainter, QPen
 from PySide6.QtWidgets import QWidget
 
@@ -217,20 +217,22 @@ class ModelView(QWidget):
         super().__init__()
         self.scene = self.geo = None
         self.image = self.pick = self.cursor_pos = None
-        self.last = self.stroke = None
+        self.last = self.stroke = self.drag = None
         self.strokes = []
         self.layer, self.only = 1, False
         self.diameter = 2.0
         self.message = "选择本盘 STL 或切片文件"
         self.setMinimumSize(210, 180)
         self.setMouseTracking(True)
-        self.setCursor(Qt.CrossCursor)
+        self.set_painting(False)
         self.setFocusPolicy(Qt.StrongFocus)
 
     def reset(self):
         if self.scene:
             self.scene.close()
         self.scene = self.geo = self.image = self.pick = None
+        self.drag = self.last = self.stroke = self.cursor_pos = None
+        self.set_painting(self.painting)
 
     def load(self, geo, strokes):
         scene = Scene(geo)
@@ -243,11 +245,46 @@ class ModelView(QWidget):
         self.fit()
 
     def fit(self):
-        self.yaw = 0 if self.only else -0.55
-        self.pitch = math.pi / 2 if self.only else 0.68
+        if self.only:
+            self.set_view(0, 90)
+        else:
+            self.set_view(-32, 39)
+
+    def set_view(self, azimuth, elevation):
+        if self.geo is None:
+            return
+        yaw, pitch = math.radians(azimuth), math.radians(elevation)
+        cy, sy = math.cos(yaw), math.sin(yaw)
+        cp, sp = math.cos(pitch), math.sin(pitch)
+        self.axes = np.array(
+            [[cy, sy, 0], [sy * sp, -cy * sp, -cp], [sy * cp, -cy * cp, sp]]
+        )
+        # Keep magnification fixed during rotation, even when turning a thin part edge-on.
+        self.extent = np.abs(self.axes[:2]) @ (self.geo.bounds[1] - self.geo.bounds[0])
         self.zoom = 1.0
         self.shift = np.zeros(2)
         self.invalidate()
+
+    def rotate(self, dx, dy):
+        distance = math.hypot(dx, dy)
+        if not distance:
+            return
+        # Rotate in the plane of the drag and the screen normal. No pole limits.
+        u, v = dx / distance, dy / distance
+        angle = math.pi * distance / max(180, min(self.width(), self.height()))
+        s, c = math.sin(angle), math.cos(angle)
+        d = c - 1
+        self.axes = np.array([
+            [1 + d*u*u, d*u*v, s*u],
+            [d*u*v, 1 + d*v*v, s*v],
+            [-s*u, -s*v, c],
+        ]) @ self.axes
+        self.invalidate()
+
+    def set_painting(self, painting):
+        self.painting = painting
+        self.setCursor(Qt.CrossCursor if painting else Qt.OpenHandCursor)
+        self.update()
 
     def invalidate(self):
         self.pick = self.image = None
@@ -268,21 +305,16 @@ class ModelView(QWidget):
         w, h = self.width(), self.height()
         if self.image is not None and self.image.size() == self.size():
             return
-        cy, sy, cp, sp = (
-            math.cos(self.yaw),
-            math.sin(self.yaw),
-            math.cos(self.pitch),
-            math.sin(self.pitch),
-        )
-        self.axes = np.array(
-            [[cy, sy, 0], [sy * sp, -cy * sp, -cp], [sy * cp, -cy * cp, sp]], dtype="f4"
-        )
-        bounds = self.geo.bounds
-        extent = np.abs(self.axes[:2]) @ (bounds[1] - bounds[0])
+        extent = self.extent
         self.pixels = float(
             0.88 * min(w / max(extent[0], 0.1), h / max(extent[1], 0.1)) * self.zoom
         )
-        self.center = bounds.mean(0) - self.shift @ self.axes[:2] / self.pixels
+        pivot = self.geo.bounds.mean(0)
+        if self.only and self.geo.layers:
+            height = self.geo.heights[self.layer - 1]
+            if height is not None:
+                pivot[2] = height
+        self.center = pivot - self.shift @ self.axes[:2] / self.pixels
         self.image = self.scene.render(
             (w, h),
             self.center,
@@ -303,13 +335,15 @@ class ModelView(QWidget):
             try:
                 self.frame()
                 p.drawImage(0, 0, self.image)
-                if self.cursor_pos is not None:
+                if self.painting and self.drag in (None, "paint") and self.cursor_pos is not None:
                     p.setPen(QPen(QColor("#ff9f70"), 1.5))
                     r = min(70.0, max(2.0, self.diameter * self.pixels / 2))
                     p.drawEllipse(self.cursor_pos, r, r)
                 p.setPen(QColor("#92cec4"))
                 title = f"第 {self.layer} 层" if self.geo.layers else "STL  ·  毫米"
-                p.drawText(12, 21, title)
+                action = "左键涂画" if self.painting else "左键旋转"
+                p.drawText(12, 21, f"{title}  ·  {action}")
+                self.draw_axes(p)
             except Exception as exc:  # noqa: BLE001 - keep Qt's paint handler safe on driver failure
                 self.message = "三维绘制失败，仍可按视频填报"
                 self.notice.emit(type(exc).__name__ + " · " + self.message)
@@ -322,6 +356,19 @@ class ModelView(QWidget):
                 self.message,
             )
         p.end()
+
+    def draw_axes(self, p):
+        origin = QPointF(41, self.height() - 41)
+        p.save()
+        p.setRenderHint(QPainter.Antialiasing)
+        for i in np.argsort(self.axes[2]):
+            direction = QPointF(*self.axes[:2, i])
+            if direction.manhattanLength() < 0.15:
+                continue
+            p.setPen(QPen(QColor(("#ff967e", "#7ee3b0", "#8dc4ff")[i]), 2))
+            p.drawLine(origin, origin + direction * 22)
+            p.drawText(origin + direction * 30 + QPointF(-4, 5), "XYZ"[i])
+        p.restore()
 
     def hit(self, pos):
         if not self.scene:
@@ -385,14 +432,26 @@ class ModelView(QWidget):
             self.update()
 
     def mousePressEvent(self, e):
-        if not self.scene:
+        if not self.scene or self.drag:
             return
+        if e.button() == Qt.LeftButton:
+            self.drag = "paint" if self.painting else "rotate"
+        elif e.button() == Qt.RightButton:
+            self.drag = "rotate"
+        elif e.button() == Qt.MiddleButton:
+            self.drag = "pan"
+        else:
+            return
+        self.drag_button = e.button()
         self.pressed.emit()
         self.last = e.position()
         self.stroke = None
-        if e.button() == Qt.LeftButton:
+        if self.drag == "paint":
             self.dot_count = sum(len(s["points"]) for s in self.strokes)
             self.dab(self.last)
+        else:
+            self.setCursor(Qt.ClosedHandCursor if self.drag == "rotate" else Qt.SizeAllCursor)
+            self.update()
 
     def mouseMoveEvent(self, e):
         if not self.scene:
@@ -401,16 +460,12 @@ class ModelView(QWidget):
         self.cursor_pos = pos
         if self.last is not None:
             diff = pos - self.last
-            if e.buttons() & Qt.RightButton:
-                self.yaw -= diff.x() * 0.012
-                self.pitch = max(
-                    -math.pi / 2, min(math.pi / 2, self.pitch + diff.y() * 0.012)
-                )
-                self.invalidate()
-            elif e.buttons() & Qt.MiddleButton:
+            if self.drag == "rotate":
+                self.rotate(diff.x(), diff.y())
+            elif self.drag == "pan":
                 self.shift += [diff.x(), diff.y()]
                 self.invalidate()
-            elif e.buttons() & Qt.LeftButton:
+            elif self.drag == "paint":
                 steps = min(
                     160,
                     max(
@@ -427,7 +482,10 @@ class ModelView(QWidget):
         self.update()
 
     def mouseReleaseEvent(self, e):
-        self.last = None
+        if not self.drag or e.button() != self.drag_button:
+            return
+        self.last = self.drag = None
+        self.set_painting(self.painting)
         if self.stroke:
             self.changed.emit()
         self.stroke = None

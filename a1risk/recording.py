@@ -13,7 +13,7 @@ from fractions import Fraction
 from pathlib import Path
 from tempfile import TemporaryFile
 
-from . import privacy
+from . import layer_stats, privacy
 
 RATE = 10
 STALE = 15
@@ -53,6 +53,13 @@ class Reports(queue.Queue):
         with self.lock:
             now = time.monotonic()
             previous = self.current.get("gcode_state")
+            if event.get("_metrics_reset"):
+                self.current.pop("spd_mag", None)
+                self.current.pop("spd_lvl", None)
+                self.current.pop("layer_num", None)
+                self.last = self.layer_time = self.transition = None
+                super().put((self.epoch, event))
+                return
             status = event.get("gcode_state", previous)
             if ("connection" in event or (previous in ACTIVE) != (status in ACTIVE)
                     or changed_task(self.current, event)):
@@ -63,6 +70,7 @@ class Reports(queue.Queue):
                 if self.current.get("layer_num") != event["layer_num"]:
                     self.transition = now
                 self.layer_time = now
+            layer_stats.merge_speed(self.current, event)
             self.current.update(event)
             self.last = now
             super().put((self.epoch, event))
@@ -88,6 +96,8 @@ class Reports(queue.Queue):
                           "report_age_ms": round(1000 * (clock - self.last)),
                           "layer_age_ms": round(1000 * (clock - self.layer_time)),
                           "since_change_ms": round(1000 * (clock - self.transition))}
+                if self.current.get("spd_mag"):
+                    timing["speed_pct"] = self.current["spd_mag"]
                 sample = clock, self.current.copy(), timing
         # Keep MQTT outside the lock and never retroactively relabel the JPEG already received.
         if refresh:
@@ -117,6 +127,9 @@ def attach(store, state, digest, frames):
     for frame in frames:
         datetime.fromisoformat(frame["time"])
         item = {k: frame[k] for k in keys if k in frame}
+        speed = frame.get("speed_pct")
+        if type(speed) is int and 1 <= speed <= 1000:
+            item["speed_pct"] = speed
         item["layer"] = number(item.get("layer"))
         item["total"] = number(item.get("total"))
         if item["total"] and (item["layer"] or 0) > item["total"]:

@@ -39,7 +39,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from . import dashboard, desktop, manual_slice, privacy, updates
+from . import dashboard, desktop, layer_stats, manual_slice, privacy, updates
 from .annotation_ui import Review, overlay
 from .annotations import ISSUES, stroke_key
 from .bambu_ui import Account
@@ -49,6 +49,7 @@ from .desktop_ui import STYLE, Form, artwork, button, card, label, layout
 from .fleet_ui import manage
 from .forecast import forecast
 from .github_ui import GitHubDialog
+from .layer_ui import LayerHistory
 from .prediction_ui import Prediction
 from .replay_ui import Replay, clip_for_row
 from .store import open_store
@@ -162,6 +163,8 @@ class Operation(QRunnable):
                     value = forecast(store, self.params["path"])
                 elif self.action == "frames":
                     value = clip_for_row(store, self.params)
+                elif self.action == "layer_history":
+                    value = layer_stats.history(store, self.params["id"])
                 elif self.action == "connect":
                     value = desktop.start(store.root, **self.params)
                 elif self.action == "cloud":
@@ -388,6 +391,8 @@ class Window(QMainWindow):
         notes = layout(horizontal=True)
         details.addLayout(notes)
         self.verdict = label(notes, "", "accent", True, 1)
+        self.history = button(notes, "逐层记录", self.show_history, "link")
+        self.history.setToolTip("查看每层倍率、调速、温度、暂停记录，或导出本盘 CSV")
         self.annotate = button(notes, "标注区域与层数", self.edit_annotation, "link")
         actions = layout(horizontal=True)
         details.addLayout(actions)
@@ -590,15 +595,14 @@ class Window(QMainWindow):
         if self.ticker.interval() != interval:
             self.ticker.setInterval(interval)
         self.upgrade.setText("升级界面 · 不停录" if running else "独立升级")
-        if (
-            running
-            and rec.get("stage") == "printing"
-            and rec.get("camera_status")
-            and not self.busy
-        ):
-            self.status.setText(
-                f"{rec['camera_status']}  ·  已保留 {rec['camera_frames']} 帧"
-            )
+        if running and rec.get("stage") == "printing" and not self.busy:
+            parts = []
+            if rec.get("layer") and rec.get("speed_pct"):
+                parts.append(f"最近上报 第 {rec['layer']} 层 · {rec['speed_pct']}%")
+            if rec.get("camera_status"):
+                parts.append(f"{rec['camera_status']}  ·  已保留 {rec['camera_frames']} 帧")
+            if parts:
+                self.status.setText("  ·  ".join(parts))
         stopping = running and rec.get("paused")
         self.record_btn.setChecked(running)
         self.record_btn.setText(
@@ -672,6 +676,21 @@ class Window(QMainWindow):
         self.jobs.blockSignals(False)
         self.select(pos if self.rows else -1)
 
+    def show_history(self):
+        if not self.row:
+            return
+
+        def show(rows):
+            if not rows:
+                QMessageBox.information(
+                    self, NAME, "本盘还没有逐层记录。需要 0.8.6 或更新的采集器收到打印层号。"
+                    "旧记录不能补算倍率，升级界面不会切换正在运行的采集器。"
+                )
+                return
+            LayerHistory(self, rows).exec()
+
+        self.dispatch("layer_history", {"id": self.row["id"]}, show, "正在读取逐层记录…")
+
     def select(self, index):
         self.row = r = self.rows[index] if index >= 0 else None
         capture = (r or {}).get("capture") or {}
@@ -684,6 +703,7 @@ class Window(QMainWindow):
             bool(r and r["state"] in FINISHED and not r["has_slice"])
         )
         self.annotate.setEnabled(reviewable)
+        self.history.setEnabled(bool(r))
         self.exclude.setText("恢复贡献" if r and r["excluded"] else "排除此单")
         self.title.setText(description(r) if r else "此筛选下暂无记录")
         self.subtitle.setText(

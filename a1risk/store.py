@@ -29,6 +29,15 @@ CREATE TABLE IF NOT EXISTS camera_timelines (
     PRIMARY KEY(source,run,video),
     FOREIGN KEY(source,run) REFERENCES runs(source,run) ON DELETE CASCADE
 );
+CREATE TABLE IF NOT EXISTS layer_events (
+    id INTEGER PRIMARY KEY, source TEXT NOT NULL, run INTEGER NOT NULL,
+    received_ms INTEGER NOT NULL, layer INTEGER NOT NULL, state TEXT NOT NULL,
+    speed_pct INTEGER, speed_level INTEGER,
+    nozzle_c REAL, nozzle_target_c REAL, bed_c REAL, bed_target_c REAL,
+    progress_pct INTEGER, remaining_min INTEGER,
+    FOREIGN KEY(source,run) REFERENCES runs(source,run) ON DELETE CASCADE
+);
+CREATE INDEX IF NOT EXISTS layer_events_run ON layer_events(source,run,id);
 CREATE TABLE IF NOT EXISTS observations (
     id INTEGER PRIMARY KEY, source TEXT NOT NULL, run INTEGER NOT NULL,
     origin TEXT NOT NULL, method TEXT NOT NULL, label TEXT NOT NULL, video TEXT, evidence TEXT,

@@ -6,10 +6,13 @@ from pathlib import Path
 
 from PySide6.QtCore import Qt, QTimer, Signal
 from PySide6.QtWidgets import (
+    QButtonGroup,
     QCheckBox,
     QFileDialog,
     QInputDialog,
+    QMenu,
     QMessageBox,
+    QPushButton,
     QSizePolicy,
     QSlider,
     QSpinBox,
@@ -50,6 +53,17 @@ class ModelTools(QWidget):
         self.confirm.setToolTip("仅用于本地涂画，不自动变更训练样本关联的切片")
         self.confirm.hide()
         fileline.addWidget(self.confirm)
+        self.views = QPushButton("视角")
+        menu = QMenu(self.views)
+        for name, yaw, pitch in (
+            ("立体", -32, 39), ("俯视", 0, 90), ("仰视", 0, -90),
+            ("正面", 0, 0), ("背面", 180, 0), ("左侧", -90, 0), ("右侧", 90, 0),
+        ):
+            menu.addAction(name).triggered.connect(
+                lambda checked=False, a=yaw, b=pitch: self.view.set_view(a, b)
+            )
+        self.views.setMenu(menu)
+        fileline.addWidget(self.views)
         self.fit = button(fileline, "复位视角", self.view.fit)
         line = layout(horizontal=True, gap=5)
         box.addLayout(line)
@@ -76,6 +90,15 @@ class ModelTools(QWidget):
         )
         paint = layout(horizontal=True, gap=7)
         box.addLayout(paint)
+        self.mode = QButtonGroup(self)
+        self.rotate = button(paint, "旋转", lambda: self.view.set_painting(False))
+        self.paint = button(paint, "涂画", lambda: self.view.set_painting(True))
+        for control in (self.rotate, self.paint):
+            control.setCheckable(True)
+            self.mode.addButton(control)
+        self.rotate.setChecked(True)
+        self.rotate.setToolTip("左键拖动可自由旋转模型，不会留下笔迹")
+        self.paint.setToolTip("左键在模型上涂画，按住右键拖动仍可旋转")
         self.width = label(paint, "笔径 2.0 mm", "muted")
         self.size_control = QSlider(Qt.Horizontal)
         self.size_control.setAccessibleName("笔刷直径，单位为十分之一毫米")
@@ -86,12 +109,12 @@ class ModelTools(QWidget):
         self.count = label(paint, "尚未涂画", "muted")
         self.undo = button(paint, "撤销", lambda: self.view.erase())
         self.clear = button(paint, "清空本层", lambda: self.view.erase(True))
-        for b in (self.open, self.assign, self.fit, self.undo, self.clear):
+        for b in (self.open, self.assign, self.views, self.fit, self.rotate, self.paint, self.undo, self.clear):
             b.setStyleSheet("padding:5px 9px;")
             b.setAutoDefault(False)
         self.note = label(
             box,
-            "左键涂画模型 · 右键旋转 · 中键平移 · 滚轮缩放 · 视频仅供对照",
+            "左键拖动旋转 · 选择「涂画」后可标注模型 · 右键旋转 · 中键平移 · 滚轮缩放",
             "muted",
             True,
         )
@@ -107,7 +130,8 @@ class ModelTools(QWidget):
         sliced = ready and bool(self.view.geo.layers)
         for control in (self.layer, self.slider, self.only, self.assign):
             control.setEnabled(sliced)
-        self.fit.setEnabled(ready)
+        for control in (self.fit, self.views, self.rotate, self.paint):
+            control.setEnabled(ready)
         bound = (self.replay.clip or {}).get("bound")
         matches = not bound or (sliced and tuple(bound) == (
             self.view.geo.ref["blob"], self.view.geo.ref["plate"]
@@ -202,6 +226,8 @@ class ModelTools(QWidget):
                 return
             geo, title, marks, candidate = result
             self.view.load(geo, marks)
+            self.rotate.setChecked(True)
+            self.view.set_painting(False)
             self.title, self.candidate = title, candidate
             self.confirm.setVisible(candidate)
             self.confirm.setChecked(False)
@@ -228,9 +254,8 @@ class ModelTools(QWidget):
                 self.note.setText("未联动 · " + self.link.toolTip())
             else:
                 self.note.setText(
-                    "左键涂画 · 右键旋转 · 中键平移 · 滚轮缩放 · 仅当前层可查看内部路径"
-                    if geo.layers
-                    else "STL 按毫米显示 · 左键涂画表面 · 右键旋转 · 切片后才有实际层号"
+                    "左键按所选模式旋转或涂画 · 右键旋转 · 中键平移 · 滚轮缩放"
+                    + ("" if geo.layers else " · STL 无切片层号")
                 )
             self.summary()
         except Exception as exc:  # noqa: BLE001 - contain parser and graphics driver failures in this panel

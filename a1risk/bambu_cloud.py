@@ -12,7 +12,7 @@ from pathlib import Path
 from urllib.error import HTTPError
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
-from . import privacy
+from . import layer_stats, privacy
 from .acceptance import ACTIVE, TERMINAL, now, record, save
 from .store import open_store
 
@@ -198,14 +198,12 @@ def subscribe(session, events):
         machine = status.get("gcode_state")
         if isinstance(machine, str) and machine in (*ACTIVE, *TERMINAL, "IDLE"):
             update["gcode_state"] = machine
-        percent = status.get("mc_percent")
-        if type(percent) is int and 0 <= percent <= 100:
-            update["mc_percent"] = percent
+        update.update(layer_stats.fields(status))
         task = str(status.get("subtask_id", ""))
         if task.isdigit() and task != "0":
             update["task_hash"] = hashlib.sha256(task.encode()).hexdigest()[:16]
         if update:
-            events.put(update)
+            events.put(layer_stats.Report(update))
 
     client.on_connect = connected
     client.on_subscribe = subscribed
@@ -221,6 +219,8 @@ def update(store, state, event):
     if privacy.paused(store.root):
         return
     if "connected" in event:
+        state.pop("layer_status", None)
+        state["report"] = {}
         if event["connected"]:
             state.pop("last_error", None)
             state["stage"] = "printing" if "run" in state else "ready"
@@ -228,7 +228,7 @@ def update(store, state, event):
             state["last_error"] = "云端连接中断，正在等待重连"
         return
     state["report"].update({k: v for k, v in event.items() if k in ("gcode_state", "mc_percent")})
-    machine = event.get("gcode_state")
+    machine = state["report"].get("gcode_state")
     task = event.get("task_hash")
     if machine in ACTIVE and task and state.get("task_hash") not in (None, task) and "run" in state:
         state.update(outcome="interrupted", ended=now())
@@ -243,12 +243,13 @@ def update(store, state, event):
         return
     if task and not state.get("task_hash"):
         state["task_hash"] = task
+    layer_stats.observe(store, state, event)
     if machine in TERMINAL or machine == "IDLE":
         if task and state.get("task_hash") and task != state["task_hash"]:
             return
         state.update(ended=now(), outcome=TERMINAL.get(machine, "interrupted"))
         record(store, state)
-        for k in ("run", "task_hash", "outcome", "started", "ended"):
+        for k in ("run", "task_hash", "outcome", "started", "ended", "layer_status"):
             state.pop(k, None)
         state["stage"] = "ready"
 
@@ -271,6 +272,7 @@ def main():
         if source(session["serial"]) != state["source"]:
             raise ValueError("登录与设备不匹配")
         state.update(stage="pairing", report={})
+        state.pop("layer_status", None)
         save(path, state)
         events = queue.Queue()
         client = subscribe(session, events)

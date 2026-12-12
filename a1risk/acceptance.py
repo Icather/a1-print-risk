@@ -13,7 +13,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from .local_printer import Storage, credentials, request_status, telemetry
-from . import privacy, recording
+from . import layer_stats, privacy, recording
 from .store import open_store
 
 ACTIVE = {"PREPARE", "RUNNING", "PAUSE", "SLICING"}
@@ -230,6 +230,7 @@ def monitor(args):
         if s.get("source",source) != source:
             raise ValueError("已配对设备发生变化")
         s["source"] = source
+        s.pop("layer_status", None)
         if args.live:
             s["allow_device_file"] = True
         direct = args.live and not args.no_video
@@ -253,6 +254,9 @@ def monitor(args):
                     return
                 if "connection" in event:
                     raise SubscriptionRejected("状态订阅失败，检查访问码和打印机的局域网权限")
+                if event.get("_metrics_reset"):
+                    s.pop("layer_status", None)
+                    continue
                 prior = dict(s["report"])
                 s["report"].update(event)
                 machine = s["report"].get("gcode_state")
@@ -280,7 +284,7 @@ def monitor(args):
                     # Do not associate a previous job name from a partial status update.
                     if args.live:
                         for field in ("gcode_file","subtask_name","subtask_id","task_id",
-                                      "layer_num","total_layer_num","gcode_start_time"):
+                                      "gcode_start_time", *layer_stats.LIMITS):
                             if field not in event:
                                 s["report"].pop(field,None)
                     s.update(stage="printing",run=time.time_ns()//1000000,started=now())
@@ -288,6 +292,8 @@ def monitor(args):
                     due = 0
                 if s["stage"] == "printing" and machine == "RUNNING" and s["report"].get("gcode_file"):
                     s["confirmed_file"] = s["report"]["gcode_file"]
+                if s["stage"] == "printing":
+                    layer_stats.observe(store, s, event)
                 if direct and s["stage"]=="printing" and machine in ACTIVE and q.consumed:
                     if camera is None:
                         camera = recording.Camera(store.root,q,args.host,ctx,code)
@@ -327,6 +333,7 @@ def monitor(args):
                                 observed_at=now(),baseline_phase="during_print",before_video=None,
                                 before_packages={},allow_device_file=True)
                             record(store,s)
+                            layer_stats.observe(store, s, event)
                             if direct:
                                 camera = recording.Camera(store.root,q,args.host,ctx,code)
                                 camera.start(s)

@@ -149,6 +149,75 @@ class GeometryTests(unittest.TestCase):
         self.assertEqual(resolve(self.root, row, None, None, None)[2], marks["strokes"])
 
     @unittest.skipUnless(HAS_UI, "OpenGL desktop")
+    def test_orbit_switch_and_paint_after_rotation(self):
+        os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+        import numpy as np
+        from PySide6.QtCore import QPoint, Qt
+        from PySide6.QtTest import QTest
+        from PySide6.QtWidgets import QApplication
+
+        from a1risk.model_ui import ModelTools
+        from a1risk.model_view import context
+        from a1risk.replay_ui import Replay
+
+        app = QApplication.instance() or QApplication([])
+        try:
+            context()
+        except Exception as exc:
+            self.skipTest("OpenGL context unavailable: " + type(exc).__name__)
+        panel = ModelTools(None, {}, Replay(), 3)
+        self.addCleanup(panel.close_session)
+        v = panel.view
+        v.resize(480, 340)
+        path = self.root / "angles.gcode"
+        path.write_bytes(CODE)
+        v.load(self.load(path), [])
+        panel.enable()
+        panel.show_layer(2)
+        panel.only.click()
+        v.show()
+        self.addCleanup(v.close)
+        app.processEvents()
+        v.frame()
+        self.assertTrue(panel.rotate.isChecked())
+        self.assertFalse(v.painting)
+        pixels = v.pixels
+
+        def drag(button, start, end):
+            QTest.mousePress(v, button, pos=start)
+            QTest.mouseMove(v, end)
+            QTest.mouseRelease(v, button, pos=end)
+            app.processEvents()
+
+        drag(Qt.LeftButton, QPoint(210, 10), QPoint(210, 320))
+        self.assertLess(v.axes[2, 2], -0.9)
+        self.assertEqual(v.strokes, [])
+        self.assertEqual(v.pixels, pixels)
+        self.assertAlmostEqual(v.center[2], 0.4, places=4)
+        panel.paint.click()
+        self.assertTrue(v.painting)
+        old = v.axes.copy()
+        drag(Qt.RightButton, QPoint(180, 120), QPoint(220, 160))
+        self.assertFalse(np.allclose(old, v.axes))
+        self.assertEqual(v.strokes, [])
+        v.frame()
+        y, x = np.nonzero(v.scene.id_map())
+        self.assertGreater(len(x), 0)
+        QTest.mouseClick(v, Qt.LeftButton, pos=QPoint(int(x[0]), int(y[0])))
+        self.assertEqual(v.strokes[-1]["layer"], 2)
+        marks = json.dumps(v.strokes)
+        panel.rotate.click()
+        drag(Qt.LeftButton, QPoint(int(x[0]), int(y[0])), QPoint(240, 170))
+        self.assertEqual(json.dumps(v.strokes), marks)
+        self.assertEqual(v.layer, 2)
+        for action in panel.views.menu().actions():
+            action.trigger()
+            np.testing.assert_allclose(v.axes @ v.axes.T, np.eye(3), atol=1e-7)
+        panel.fit.click()
+        self.assertAlmostEqual(v.axes[2, 2], 1.0)
+        self.assertEqual(json.dumps(v.strokes), marks)
+
+    @unittest.skipUnless(HAS_UI, "OpenGL desktop")
     def test_depth_pick_single_layer_and_stl(self):
         os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
         import numpy as np
@@ -195,8 +264,7 @@ class GeometryTests(unittest.TestCase):
         v.dab(QPointF(int(x[i]), int(y[i])))
         self.assertIsNone(v.strokes[-1]["layer"])
         self.assertAlmostEqual(v.strokes[0]["points"][0][-1], 0.0)
-        v.yaw += 0.7
-        v.invalidate()
+        v.rotate(80, 0)
         v.frame()
         v.reset()
         app.processEvents()

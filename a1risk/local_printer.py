@@ -6,6 +6,7 @@ import shutil
 import socket
 import ssl
 
+from . import layer_stats
 from .pair import target
 
 
@@ -126,14 +127,17 @@ def telemetry(host, serial, code, ctx, events):
     def received(c, data, message):
         try:
             report = json.loads(message.payload).get("print", {})
+            if not isinstance(report, dict) or message.retain:
+                return
             keep = {k: report[k] for k in ("gcode_state", "gcode_file", "subtask_name", "task_id",
-                    "subtask_id", "mc_percent", "mc_remaining_time", "layer_num", "total_layer_num",
-                    "gcode_start_time", "plate_idx") if k in report}
+                    "subtask_id", "gcode_start_time", "plate_idx") if k in report}
+            keep.update(layer_stats.fields(report))
             if keep:
-                events.put(keep)
+                events.put(layer_stats.Report(keep))
         except (AttributeError, ValueError):
             pass
     client.on_connect, client.on_subscribe, client.on_message = connected, subscribed, received
+    client.on_disconnect = lambda *_: events.put({"_metrics_reset": True})
     client.connect(host, 8883, 45)
     client.loop_start()
     return client

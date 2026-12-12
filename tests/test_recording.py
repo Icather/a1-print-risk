@@ -194,12 +194,12 @@ class Captures(unittest.TestCase):
         def telemetry(host, serial, code, ctx, events):
             client.events = events
             events.put({"gcode_state": "RUNNING", "subtask_id": "test", "layer_num": 1,
-                        "total_layer_num": 2})
+                        "total_layer_num": 2, "spd_mag": 100})
             return client
 
         def pictures(host, ctx, code, received):
             for layer in (1, 2):
-                client.events.put({"layer_num": layer})
+                client.events.put({"layer_num": layer, "spd_mag": 100 if layer == 1 else 133})
                 received()
                 yield self.jpeg((layer * 40, 0, 0)), (96, 64)
             client.events.put({"gcode_state": "FINISH"})
@@ -223,6 +223,9 @@ class Captures(unittest.TestCase):
         row = self.store.db.execute("SELECT * FROM runs WHERE video IS NOT NULL").fetchone()
         self.assertEqual(row["state"], "completed")
         self.assertEqual([x["layer"] for x in rec.timeline(self.store, row)], [1, 2])
+        self.assertEqual([x["speed_pct"] for x in rec.timeline(self.store, row)], [100, 133])
+        events = self.store.db.execute("SELECT layer,speed_pct FROM layer_events ORDER BY id")
+        self.assertEqual(list(map(tuple, events)), [(1, 100), (2, 133)])
 
     @unittest.skipUnless(importlib.util.find_spec("PySide6"), "desktop dependencies")
     def test_drag_supersedes_slow_seek_and_releases_shared_previews(self):

@@ -490,7 +490,8 @@ class Replay(QWidget):
                 self.shown.emit(pix, index)
                 return
             stamp = datetime.fromisoformat(frame["time"])
-            self.info.setText(f"{name}  ·  {stamp:%H:%M:%S}.{stamp.microsecond//1000:03d}  ·  第 {index+1} 帧")
+            speed = f" · {frame['speed_pct']}%" if frame.get("speed_pct") else ""
+            self.info.setText(f"{name}{speed}  ·  {stamp:%H:%M:%S}.{stamp.microsecond//1000:03d}  ·  第 {index+1} 帧")
             age = frame.get("layer_age_ms")
             marker = frame.get("since_change_ms")
             if age is not None:

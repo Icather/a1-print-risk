@@ -178,6 +178,14 @@ def api(store, action, data, *, desktop_preview=False):
         info = desktop.discover(store.root, live=live)
         records = [public_row(r) for r in local_rows(store)]
         if live.get("stage") in ("printing", "collecting") and live.get("source") and live.get("run"):
+            if desktop_preview and info.get("running") and not info.get("paused") and live["stage"] == "printing":
+                last = store.db.execute(
+                    """SELECT layer,speed_pct,received_ms FROM layer_events
+                       WHERE source=? AND run=? ORDER BY id DESC LIMIT 1""",
+                    (live["source"], live["run"]),
+                ).fetchone()
+                if last and 0 <= time.time_ns() // 1000000 - last["received_ms"] < 45000:
+                    info.update(layer=last["layer"], speed_pct=last["speed_pct"])
             active = next((r for r in records if r["id"] == rid(live)), None)
             if active and not active["video"]:
                 active["capture"] = capture_status(store.root, live, info, pixels=desktop_preview)
