@@ -118,6 +118,9 @@ def start(root, host, code):
                 0,
             )
         folder = live.get("folder") or str(Path(tempfile.gettempdir()) / "bamboo_model")
+        # A migrated library may reference another computer's Studio spool.
+        if not Path(folder).is_dir():
+            folder = str(Path(tempfile.gettempdir()) / "bamboo_model")
         cmd = [sys.executable]
         if getattr(sys, "frozen", False):
             cmd.append("--record")

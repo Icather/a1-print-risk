@@ -1,0 +1,778 @@
+"""Single-instance Windows application. The native UI calls the same API as the web UI."""
+
+import argparse
+import base64
+import json
+import os
+import sys
+import threading
+from contextlib import contextmanager
+from datetime import datetime
+from pathlib import Path
+
+from PySide6.QtCore import (
+    QLibraryInfo,
+    QObject,
+    QRunnable,
+    QSize,
+    Qt,
+    QThreadPool,
+    QTimer,
+    QTranslator,
+    QUrl,
+    Signal,
+    Slot,
+)
+from PySide6.QtGui import QDesktopServices, QIcon, QPixmap
+from PySide6.QtWidgets import (
+    QApplication,
+    QDialog,
+    QFileDialog,
+    QGridLayout,
+    QListWidget,
+    QMainWindow,
+    QMenu,
+    QMessageBox,
+    QSizePolicy,
+    QStackedWidget,
+    QSystemTrayIcon,
+    QWidget,
+)
+
+from . import dashboard
+from .contributions import FINISHED, MAX_BYTES, canonical, init, validate
+from .desktop_ui import STYLE, Form, artwork, button, card, label, layout
+from .store import open_store
+
+NAME = "A1 打印贡献中心"
+LABELS = {"visibly_complete": "外观完成", "visible_failure": "炸单", "unknown": "无法判断"}
+REASONS = {
+    "spaghetti": "炒面",
+    "detached": "脱板",
+    "warp": "翘边",
+    "support": "支撑倒塌",
+    "extrusion": "挤出异常",
+    "other": "其他或不确定",
+}
+STATES = {
+    "printing": "打印中",
+    "completed": "设备已完成",
+    "failed": "设备报错",
+    "aborted": "已终止",
+    "cancelled": "已取消",
+    "interrupted": "终态缺失",
+}
+
+
+def default_root():
+    if getattr(sys, "frozen", False):
+        return Path(sys.executable).resolve().parent / "运行数据"
+    return Path("运行数据").resolve()
+
+
+@contextmanager
+def single_instance(root):
+    """Share the library lock with older dashboard releases."""
+    root.mkdir(parents=True, exist_ok=True)
+    with (root / "贡献中心.lock").open("a+b") as lock:
+        if os.name == "nt":
+            import msvcrt
+
+            lock.seek(0)
+            try:
+                msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1)
+            except OSError:
+                (root / "显示贡献中心").touch()
+                yield False
+                return
+        yield True
+
+
+def read_bundle(path):
+    with path.open("rb") as f:
+        raw = f.read(MAX_BYTES + 1)
+    if len(raw) > MAX_BYTES:
+        raise ValueError("文件超过 2 MiB")
+    obj = json.loads(raw)
+    validate(obj)
+    return obj
+
+
+def save_bundle(path, bundle):
+    if path.suffix.lower() != ".a1data":
+        raise ValueError("请选择 .a1data 文件名")
+    # Never overwrite another export, the library database or a program file.
+    with path.open("xb") as f:
+        f.write(canonical(bundle))
+
+
+def local_time(value):
+    try:
+        return datetime.fromisoformat(value).astimezone().strftime("%m/%d  %H:%M")
+    except (TypeError, ValueError):
+        return "时间待确认"
+
+
+def description(row):
+    mat = row["material"] or "材料未知"
+    if isinstance(mat, list):
+        mat = "/".join(map(str, mat))
+    return f"{str(mat)[:22]}  ·  {row['layers'] or '—'} 层  ·  {row['grams'] or '—'} g"
+
+
+def confirm(parent, text):
+    return (
+        QMessageBox.question(parent, NAME, text, QMessageBox.Yes | QMessageBox.No, QMessageBox.No)
+        == QMessageBox.Yes
+    )
+
+
+class Result(QObject):
+    ready = Signal(object, object, str)
+
+
+class Operation(QRunnable):
+    """Use a separate SQLite connection per job and return to the main thread via Qt."""
+
+    def __init__(self, root, action, params, callback, result):
+        super().__init__()
+        self.root, self.action, self.params = root, action, params
+        self.callback, self.result = callback, result
+
+    def run(self):
+        try:
+            with open_store(self.root) as store:
+                value = dashboard.api(store, self.action, self.params)
+            self.result.ready.emit(self.callback, value, "")
+        except Exception as exc:  # noqa: BLE001 - surface driver failures on the UI thread
+            msg = (
+                str(exc)[:260]
+                if isinstance(exc, ValueError)
+                else f"操作未完成，请检查设备或数据目录。{type(exc).__name__}"
+            )
+            self.result.ready.emit(self.callback, None, msg)
+
+
+class Window(QMainWindow):
+    def __init__(self, root):
+        super().__init__()
+        self.root, self.info, self.row = root, None, None
+        self.frame_key, self.picture, self.filter = None, None, 0
+        self.refreshing, self.busy, self.exiting = False, False, False
+        self.result = Result(self)
+        self.result.ready.connect(self.completed)
+        self.setWindowTitle(NAME + "  ·  便携版")
+        self.setWindowIcon(QIcon(artwork(True)))
+        self.setMinimumSize(840, 570)
+        bounds = self.screen().availableGeometry()
+        self.resize(min(1100, bounds.width() - 50), min(775, bounds.height() - 65))
+        base = QWidget()
+        base.setObjectName("base")
+        self.setCentralWidget(base)
+        root_box = layout(base, gap=0)
+        top = card(root_box, "bar", horizontal=True, margin=13)
+        top.setContentsMargins(24, 13, 24, 13)
+        label(top, "").setPixmap(
+            artwork(True).scaled(76, 76, Qt.KeepAspectRatio, Qt.SmoothTransformation)
+        )
+        label(top, NAME, "brand")
+        label(top, "便携版", "badge")
+        top.addStretch()
+        self.connect_btn = button(top, "连接打印机", self.pair, "link")
+        button(top, "接收库", self.pool)
+        button(top, "同步设置", self.settings)
+        body = layout(gap=12)
+        body.setContentsMargins(24, 15, 24, 10)
+        root_box.addLayout(body, 1)
+        self.warning = label(body, "", "warn", True)
+        self.warning.hide()
+        self.pages = QStackedWidget()
+        body.addWidget(self.pages, 1)
+        self.welcome()
+        self.workspace()
+        bottom = layout(horizontal=True)
+        body.addLayout(bottom)
+        self.status = label(bottom, "正在打开样本库…", "muted", stretch=1)
+        self.sync = label(bottom, "", "muted")
+        button(bottom, "打开数据目录", self.open_root, "link").setToolTip(str(self.root))
+        self.make_tray()
+        self.poll = QTimer(self)
+        self.poll.timeout.connect(self.poll_reopen)
+        self.poll.start(700)
+        self.ticker = QTimer(self)
+        self.ticker.timeout.connect(self.refresh)
+        self.ticker.start(15000)
+        base.setEnabled(False)
+        self.refresh()
+
+    def welcome(self):
+        page = QWidget()
+        self.pages.addWidget(page)
+        main = layout(page, gap=13)
+        intro = card(main, horizontal=True, margin=28, stretch=3)
+        left = layout(gap=12)
+        intro.addLayout(left, 6)
+        left.addStretch()
+        self.step = label(left, "准备采集", "accent")
+        self.head = label(left, "记录第一盘打印", "hero")
+        self.tip = label(
+            left,
+            "先打开 Bambu Studio 并连接 A1。验证局域网访问码后，在 Studio 里照常发单，记得开启延时摄影。",
+            "muted",
+            True,
+        )
+        buttons = layout(horizontal=True)
+        left.addLayout(buttons)
+        self.start = button(buttons, "连接 A1", self.pair, "primary")
+        button(buttons, "导入贡献包", self.import_file)
+        buttons.addStretch()
+        left.addStretch()
+        art = label(intro, "", stretch=4)
+        art.setAlignment(Qt.AlignCenter)
+        art.setPixmap(artwork().scaled(540, 452, Qt.KeepAspectRatio, Qt.SmoothTransformation))
+        row = layout(horizontal=True, gap=13)
+        main.addLayout(row)
+        for title, desc in [
+            ("01    本地采集", "归档切片与录像，保存在你的数据目录。"),
+            ("02    看图复核", "查看五帧延时画面，确认成品外观或炸单原因。"),
+            ("03    自选贡献", "预览参数和标签，再决定是否保存贡献包或发送。"),
+        ]:
+            tile = card(row, margin=17, stretch=1)
+            label(tile, title, "accent")
+            label(tile, desc, "muted", True)
+
+    def workspace(self):
+        page = QWidget()
+        self.pages.addWidget(page)
+        main = layout(page, gap=12)
+        intro = layout(horizontal=True)
+        main.addLayout(intro)
+        label(intro, "实打复核", "title")
+        self.count = label(intro, "", "muted", stretch=1)
+        button(intro, "预览贡献", self.share, "primary")
+        row = layout(horizontal=True, gap=14)
+        main.addLayout(row, 1)
+        left = card(row, margin=11)
+        left.parentWidget().setFixedWidth(265)
+        tabs = layout(horizontal=True, gap=3)
+        left.addLayout(tabs)
+        self.tabs = []
+        for i, text in enumerate(["全部", "待复核", "可贡献"]):
+            tab = button(tabs, text, lambda i=i: self.show_rows(i), "tab", 1)
+            tab.setCheckable(True)
+            self.tabs.append(tab)
+        self.jobs = QListWidget()
+        self.jobs.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.jobs.currentRowChanged.connect(self.select)
+        left.addWidget(self.jobs, 1)
+        button(left, "导入贡献包", self.import_file, "link")
+        details = card(row, margin=15, stretch=1)
+        top = layout(horizontal=True)
+        details.addLayout(top)
+        self.title = label(top, "", "brand", stretch=1)
+        self.title.setMinimumWidth(0)
+        self.title.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+        self.exclude = button(top, "排除此单", self.toggle_exclude)
+        self.subtitle = label(details, "", "muted")
+        self.photo = label(details, "", "image", stretch=1)
+        self.photo.setAlignment(Qt.AlignCenter)
+        self.photo.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Ignored)
+        self.photo.setMinimumHeight(95)
+        thumbs = layout(horizontal=True, gap=6)
+        details.addLayout(thumbs)
+        self.thumbs = []
+        for i in range(5):
+            btn = button(thumbs, "", lambda i=i: self.show_frame(i), "preview", 1)
+            btn.setCheckable(True)
+            btn.setIconSize(QSize(88, 50))
+            btn.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
+            btn.setToolTip(f"查看第 {i + 1} 帧")
+            self.thumbs.append(btn)
+        self.verdict = label(details, "", "accent")
+        actions = layout(horizontal=True)
+        details.addLayout(actions)
+        self.choices = {}
+        for (key, text), style in zip(LABELS.items(), ["good", "danger", ""]):
+            b = button(actions, text, lambda k=key: self.review(k), style, 1)
+            b.setCheckable(True)
+            self.choices[key] = b
+
+    def make_tray(self):
+        self.tray = QSystemTrayIcon(self.windowIcon(), self)
+        self.tray.setToolTip(NAME)
+        menu = QMenu(self)
+        menu.addAction("显示贡献中心", self.restore)
+        menu.addAction("打开数据目录", self.open_root)
+        menu.addSeparator()
+        menu.addAction("退出贡献中心", self.exit_app)
+        self.tray.setContextMenu(menu)
+        self.tray.activated.connect(self.activate_tray)
+        if QSystemTrayIcon.isSystemTrayAvailable():
+            self.tray.show()
+
+    def activate_tray(self, reason):
+        if reason in (QSystemTrayIcon.Trigger, QSystemTrayIcon.DoubleClick):
+            self.restore()
+
+    def restore(self):
+        if self.isMinimized():
+            self.showNormal()
+        self.show()
+        top = QApplication.activeModalWidget() or self
+        top.raise_()
+        top.activateWindow()
+        self.refresh()
+
+    def poll_reopen(self):
+        signal = self.root / "显示贡献中心"
+        if signal.exists():
+            signal.unlink(missing_ok=True)
+            self.restore()
+
+    def closeEvent(self, event):
+        if self.exiting:
+            self.tray.hide()
+            event.accept()
+            return
+        event.ignore()
+        active = self.info and (
+            self.info["recorder"]["running"] or self.info["auto"] or self.info["model"]
+        )
+        if active and self.tray.isVisible():
+            self.hide()
+            self.tray.showMessage(NAME, "已收至托盘，后台任务继续运行。右键图标可退出。")
+        else:
+            self.exit_app()
+
+    def exit_app(self):
+        if self.busy or QApplication.activeModalWidget():
+            self.restore()
+            return
+        if (
+            self.info
+            and self.info["recorder"]["running"]
+            and not confirm(
+                self,
+                "退出贡献中心会暂停自动同步。设备采集将独立继续。\n\n若要移动便携目录，请先在主窗口停止设备采集。仍要退出吗？",
+            )
+        ):
+            return
+        self.exiting = True
+        self.close()
+        QApplication.quit()
+
+    def open_root(self):
+        QDesktopServices.openUrl(QUrl.fromLocalFile(str(self.root)))
+
+    def dispatch(self, action, params, callback, wait=""):
+        if wait:
+            self.busy = True
+            self.centralWidget().setEnabled(False)
+            self.status.setText(wait)
+        QThreadPool.globalInstance().start(
+            Operation(self.root, action, params, (action, callback, wait), self.result)
+        )
+
+    @Slot(object, object, str)
+    def completed(self, task, result, error):
+        action, callback, wait = task
+        if action == "summary":
+            self.refreshing = False
+        if wait:
+            self.busy = False
+            self.centralWidget().setEnabled(True)
+            self.status.setText("本地处理  ·  原始切片与录像留在本机")
+        if error and action != "frames":
+            self.warning.setText(error)
+            self.warning.show()
+            if wait:
+                QMessageBox.warning(self, NAME, error)
+            return
+        if action == "frames":
+            callback(result, error)
+        else:
+            callback(result)
+
+    def refresh(self):
+        if self.refreshing or self.busy or QApplication.activeModalWidget():
+            return
+        self.refreshing = True
+        self.dispatch("summary", {}, self.render)
+
+    def render(self, info):
+        self.info = info
+        if not self.busy:
+            self.centralWidget().setEnabled(True)
+            self.status.setText("本地处理  ·  原始切片与录像留在本机")
+        rec, records = info["recorder"], info["records"]
+        running = rec["running"]
+        self.connect_btn.setText("●  采集中  ·  " + rec["host"] if running else "连接打印机")
+        self.sync.setText("自动同步已开启" if info["auto"] else "自动同步已关闭")
+        self.warning.setText(info["error"] or rec["error"] or "")
+        self.warning.setVisible(bool(self.warning.text()))
+        self.pages.setCurrentIndex(int(bool(records)))
+        if not records:
+            self.step.setText("设备采集中" if running else "准备采集")
+            self.head.setText("等待第一盘记录" if running else "记录第一盘打印")
+            self.tip.setText(
+                "在 Bambu Studio 发单并开启延时摄影。记录会自动出现在这里。"
+                if running
+                else "先打开 Bambu Studio 并连接 A1。验证局域网访问码后，在 Studio 里照常发单，记得开启延时摄影。"
+            )
+            self.start.setText("查看采集状态" if running else "连接 A1")
+            return
+        n = sum(self.eligible(r) for r in records)
+        self.count.setText(
+            f"共 {len(records)} 盘   ·   {sum(r['video'] for r in records)} 段录像   ·   {n} 条人工复核可贡献"
+        )
+        self.show_rows(self.filter)
+
+    @staticmethod
+    def eligible(row):
+        return row["usable"] and row["origin"] == "human" and not row["excluded"]
+
+    def show_rows(self, index):
+        self.filter = index
+        for i, tab in enumerate(self.tabs):
+            tab.setChecked(i == index)
+        self.rows = [
+            r
+            for r in self.info["records"]
+            if not index or (not r["excluded"] and self.eligible(r) == (index == 2))
+        ]
+        selected = self.row and self.row["id"]
+        pos = next((i for i, r in enumerate(self.rows) if r["id"] == selected), 0)
+        self.jobs.blockSignals(True)
+        self.jobs.clear()
+        for row in self.rows:
+            status = "已排除" if row["excluded"] else row["status"]
+            self.jobs.addItem(f"{local_time(row['day'])}    {status}\n{description(row)}")
+            self.jobs.item(self.jobs.count() - 1).setToolTip(description(row))
+        self.jobs.setCurrentRow(pos)
+        self.jobs.blockSignals(False)
+        self.select(pos if self.rows else -1)
+
+    def select(self, index):
+        self.row = r = self.rows[index] if index >= 0 else None
+        for key, btn in self.choices.items():
+            btn.setChecked(bool(r and r["label"] == key))
+            btn.setEnabled(bool(r and r["state"] in FINISHED))
+        self.exclude.setEnabled(bool(r))
+        self.exclude.setText("恢复贡献" if r and r["excluded"] else "排除此单")
+        self.title.setText(description(r) if r else "此筛选下暂无记录")
+        self.subtitle.setText(
+            f"{local_time(r['day'])}  ·  盘号 {r['plate'] or '待确认'}  ·  {STATES.get(r['state'], r['state'])}"
+            if r
+            else ""
+        )
+        verdict = ""
+        if r:
+            verdict = "已排除" if r["excluded"] else r["status"]
+            if r["label"] in LABELS:
+                verdict += "  ·  " + LABELS[r["label"]]
+            if r["reason"]:
+                verdict += "  ·  " + REASONS[r["reason"]]
+        self.verdict.setText(verdict)
+        key = (r["id"], r["version"]) if r else ()
+        if self.frame_key == key:
+            return
+        self.frame_key, self.picture = key, None
+        for b in self.thumbs:
+            b.hide()
+        self.photo.clear()
+        if not r or not r["video"]:
+            self.photo.setText("暂无录像，可根据现场结果复核" if r else "选择其他筛选条件查看打印记录")
+            return
+        self.photo.setText("正在提取延时画面…")
+        self.dispatch("frames", {"id": r["id"]}, lambda result, err: self.frames_ready(key, result, err))
+
+    def frames_ready(self, key, result, error):
+        if key != self.frame_key:
+            return
+        self.frames = []
+        for frame in (result or {}).get("frames", [])[:5]:
+            pix = QPixmap()
+            if pix.loadFromData(base64.b64decode(frame)):
+                b = self.thumbs[len(self.frames)]
+                b.setIcon(QIcon(pix))
+                b.show()
+                self.frames.append(pix)
+        if self.frames:
+            self.show_frame(len(self.frames) - 1)
+        else:
+            self.frame_key = None
+            self.photo.setText(error or "没有可用画面")
+
+    def show_frame(self, index):
+        for i, b in enumerate(self.thumbs):
+            b.setChecked(index == i)
+        self.picture = self.frames[index]
+        self.scale_photo()
+
+    def scale_photo(self):
+        if getattr(self, "picture", None):
+            self.photo.setPixmap(
+                self.picture.scaled(
+                    self.photo.contentsRect().size(), Qt.KeepAspectRatio, Qt.SmoothTransformation
+                )
+            )
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self.scale_photo()
+
+    def pair(self):
+        rec = self.info["recorder"]
+        dlg = Form(self, "设备采集" if rec["running"] else "连接局域网 A1")
+        if rec["running"]:
+            stage = {
+                "printing": f"打印进度 {rec['progress'] or 0}%",
+                "ready": "等待下一单",
+                "collecting": "正在归档录像",
+                "pairing": "正在连接",
+            }.get(rec["stage"], "正在采集")
+            dlg.note(f"{rec['host']}    ·    {stage}")
+            dlg.note("停止采集不会中止打印。正在归档时建议等待完成，避免漏收附件。")
+            if dlg.confirm("停止设备采集"):
+                self.dispatch("stop", {}, self.stopping, "正在通知采集器停止…")
+            return
+        dlg.note(
+            "先在 Bambu Studio 中连接 A1。验证成功后，访问码只存入本机 Windows 凭据管理器，换电脑需重新输入。"
+        )
+        host = dlg.field("打印机局域网 IPv4 地址", rec["host"])
+        if len(rec["choices"]) > 1:
+            dlg.note("Studio 已连接的地址：" + "、".join(rec["choices"]))
+        code = dlg.field("8 位局域网访问码（本机已配对可留空）", password=True)
+        if dlg.confirm("验证并开始采集"):
+            self.dispatch(
+                "connect",
+                {"host": host.text().strip(), "code": code.text()},
+                lambda _: self.refresh(),
+                "正在验证设备与 SD 卡，请稍候…",
+            )
+        code.clear()
+
+    def stopping(self, _):
+        self.status.setText("已通知采集器停止，请等到顶部显示「连接打印机」后再退出。")
+        QTimer.singleShot(2500, self.refresh)
+
+    def change_row(self, action, **values):
+        self.dispatch(
+            action,
+            {"id": self.row["id"], "version": self.row["version"], **values},
+            lambda _: self.refresh(),
+            "正在保存复核结果…",
+        )
+
+    def toggle_exclude(self):
+        self.change_row("exclude", value=not self.row["excluded"])
+
+    def review(self, label_key):
+        self.choices[label_key].setChecked(self.row["label"] == label_key)
+        reason = None
+        if label_key == "visible_failure":
+            dlg = Form(self, "这次炸单的主要原因是？")
+            grid = QGridLayout()
+            dlg.body.addLayout(grid)
+            for i, text in enumerate(REASONS.values()):
+                b = button(dlg.body, text, lambda i=i: dlg.done(i + 1))
+                grid.addWidget(b, i // 2, i % 2)
+            selected = dlg.exec()
+            if not selected:
+                return
+            reason = list(REASONS)[selected - 1]
+        self.change_row("review", label=label_key, reason=reason)
+
+    def settings(self):
+        info = self.info
+        dlg = Form(self, "贡献与同步设置")
+        dlg.note("接收方按公钥登记权限。同一公钥可关联本库的历次贡献。")
+        key = dlg.field("本库公钥", info["key"])
+        key.setReadOnly(True)
+        button(dlg.body, "复制公钥", lambda: QApplication.clipboard().setText(info["key"]), "link")
+        url = dlg.field("接收端地址（仅远程 HTTPS 或本机回环）", info["auto"])
+        model = dlg.field("本机 Ollama 视觉模型（留空关闭）", info["model"])
+        auto = dlg.toggle("每分钟自动发送已复核样本、更正和撤回", bool(info["auto"]))
+        vision = dlg.toggle("同时发送视觉模型候选标签", info["vision"])
+        dlg.note(
+            "首次同步包括已符合条件的历史样本。关闭同步不会撤回已送达的数据。排除记录并再次提交可以撤回。"
+        )
+        if info["last_sync"]:
+            dlg.note("上次收到回执  " + local_time(info["last_sync"]))
+        if dlg.confirm("保存设置"):
+            dest = url.text().strip()
+            params = {
+                "url": dest,
+                "enabled": auto.isChecked(),
+                "model": model.text().strip(),
+                "vision": vision.isChecked(),
+            }
+            if params["enabled"] and not confirm(
+                self, f"确认将符合条件的历史和后续样本自动发送至 {dest}？"
+            ):
+                return
+            self.dispatch("auto", params, lambda _: self.refresh(), "正在保存设置…")
+
+    def share(self):
+        dlg = Form(self, "选择贡献范围")
+        dlg.note(
+            "只分享筛选后的参数、结果、失败原因、签名公钥和分组摘要。文件名、打印机地址、切片原件和录像留在本机。"
+        )
+        single = dlg.toggle("只处理当前选中记录", False)
+        single.setEnabled(bool(self.row))
+        vision = dlg.toggle("包含视觉模型候选，供单独评估")
+        url = dlg.field("接收端地址（留空则保存离线包）")
+        if self.info["auto"]:
+            button(dlg.body, "填入同步设置中的地址", lambda: url.setText(self.info["auto"]), "link")
+        dlg.note("默认处理全库，含撤回请求。生成离线包后需自行交给维护者。")
+        if dlg.confirm("预览字段"):
+            params = {
+                "url": url.text().strip(),
+                "vision": vision.isChecked(),
+                "ids": [self.row["id"]] if single.isChecked() and self.row else None,
+            }
+            self.dispatch(
+                "preview",
+                params,
+                lambda result: self.preview(params, result["bundle"]),
+                "正在准备贡献包…",
+            )
+
+    def preview(self, params, bundle):
+        if not bundle:
+            QMessageBox.information(self, NAME, "暂无可提交的变更。请先复核实打结果，并确认已匹配切片。")
+            return
+        dest = params["url"]
+        dlg = Form(self, "确认贡献内容")
+        count = sum(r["data"] is None for r in bundle["records"])
+        dlg.note(
+            f"样本 {len(bundle['records']) - count} 条   ·   撤回 {count} 条   ·   {dest or '仅保存到本机'}"
+        )
+        dlg.preview(json.dumps(bundle, ensure_ascii=False, indent=2))
+        if not dlg.confirm("确认发送" if dest else "保存贡献包"):
+            return
+        params["signature"] = bundle["signature"]
+        if dest:
+            self.dispatch("send", params, self.sent, "正在发送并校验回执…")
+        else:
+            name = self.root / datetime.now().strftime("A1贡献_%Y%m%d_%H%M%S.a1data")
+            path, _ = QFileDialog.getSaveFileName(self, "保存贡献包", str(name), "贡献包 (*.a1data)")
+            if path:
+                self.dispatch(
+                    "download",
+                    params,
+                    lambda r: self.saved(Path(path), r["bundle"]),
+                    "正在核对样本版本…",
+                )
+
+    def sent(self, result):
+        QMessageBox.information(self, NAME, "发送成功，回执已校验。\n" + result["receipt"][:16])
+        self.refresh()
+
+    def saved(self, path, bundle):
+        try:
+            save_bundle(path, bundle)
+        except FileExistsError:
+            QMessageBox.warning(self, NAME, "同名文件已存在，请另选文件名。")
+        except (ValueError, OSError):
+            QMessageBox.warning(self, NAME, "无法保存，请检查目录权限和 .a1data 扩展名。")
+        else:
+            QMessageBox.information(self, NAME, f"贡献包已保存，未上传。\n{path}")
+
+    def import_file(self):
+        path, _ = QFileDialog.getOpenFileName(self, "导入贡献包", str(self.root), "贡献包 (*.a1data)")
+        if not path:
+            return
+        try:
+            bundle = read_bundle(Path(path))
+        except (ValueError, TypeError, OSError, OverflowError, RecursionError):
+            QMessageBox.warning(self, NAME, "文件不可读、超过 2 MiB，或未通过字段和签名校验。")
+            return
+        dlg = Form(self, "导入本机接收库")
+        dlg.note(
+            f"签名已验证，共 {len(bundle['records'])} 条。请确认信任此来源，导入时会应用更正与撤回。"
+        )
+        dlg.note("公钥    " + bundle["author"])
+        if dlg.confirm("确认导入"):
+            self.dispatch("import", {"bundle": bundle}, self.imported, "正在导入…")
+
+    def imported(self, r):
+        QMessageBox.information(
+            self,
+            NAME,
+            f"新增 {r['added']}   ·   更新 {r['updated']}   ·   撤回 {r['withdrawn']}   ·   跳过 {r['skipped']}",
+        )
+        self.refresh()
+
+    def pool(self):
+        self.dispatch("pool", {}, self.pool_dialog, "正在统计接收库…")
+
+    def pool_dialog(self, result):
+        dlg = Form(self, "接收库")
+        label(dlg.body, f"已复核 {result['reviewed']} 条   ·   炸单 {result['failures']} 条", "accent")
+        dlg.note(
+            f"有效贡献 {result['active']} 条，视觉候选 {result['vision']} 条，重复或冲突的人工记录 {result['held']} 条。"
+        )
+        metrics = result["metrics"]
+        score = (
+            f"留组 Brier 分数 {metrics['group_balanced_brier']:.3f}，常数基线 {metrics['constant_group_balanced_brier']:.3f}"
+            if metrics["status"] == "evaluated"
+            else "独立样本不足，暂缓评分"
+        )
+        dlg.note(f"独立刀路 {metrics['toolpath_groups']} 组。{score}")
+        vision = dlg.toggle("导出时包含视觉候选")
+        dlg.note("导出会更新数据目录内的同名 JSONL 文件。")
+        button(dlg.body, "导入贡献包", lambda: dlg.done(2))
+        button(dlg.actions, "导出训练集", dlg.accept, "primary")
+        action = dlg.exec()
+        if action == 2:
+            self.import_file()
+        elif action == QDialog.Accepted:
+            self.dispatch(
+                "export-pool",
+                {"vision": vision.isChecked()},
+                lambda r: QMessageBox.information(self, NAME, f"已导出 {r['samples']} 条\n{r['file']}"),
+                "正在导出…",
+            )
+
+
+def main():
+    parser = argparse.ArgumentParser(description=NAME)
+    parser.add_argument("--data", type=Path, default=default_root())
+    args = parser.parse_args()
+    root = args.data.resolve()
+    if os.name == "nt":
+        import ctypes
+
+        ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("Icather.A1PrintRisk.Portable")
+    app = QApplication([sys.argv[0]])
+    app.setApplicationName(NAME)
+    translator = QTranslator(app)
+    if translator.load("qtbase_zh_CN", QLibraryInfo.path(QLibraryInfo.TranslationsPath)):
+        app.installTranslator(translator)
+    app.setStyle("Fusion")
+    app.setStyleSheet(STYLE)
+    app.setQuitOnLastWindowClosed(False)
+    try:
+        with single_instance(root) as primary:
+            if not primary:
+                return
+            with open_store(root) as store:
+                init(store)
+            window = Window(root)
+            window.show()
+            for worker in (dashboard.automatic, dashboard.automatic_vision):
+                threading.Thread(target=worker, args=(root,), daemon=True).start()
+            app.exec()
+            QThreadPool.globalInstance().waitForDone()
+    except Exception as exc:  # noqa: BLE001 - a windowed process has no console for startup errors
+        QMessageBox.critical(
+            None,
+            NAME,
+            f"无法打开贡献中心。请完整解压到有写入权限的本地目录，并检查数据目录。\n{root}\n{type(exc).__name__}: {str(exc)[:180]}",
+        )
+        raise SystemExit(1)
+
+
+if __name__ == "__main__":
+    main()

@@ -156,6 +156,8 @@ def monitor(args):
         path = store.root / ("连续采集.json" if args.live else "首单验收.json")
         s = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {
             "stage":"pairing", "created":now(), "report":{}, "folder":folder,"host":args.host}
+        if args.live and args.studio_watch and s["host"] == args.host and not Path(s["folder"]).is_dir():
+            s["folder"] = folder
         if s["folder"] != folder or s["host"] != args.host:
             raise ValueError("验收记录属于另一任务，请使用独立的数据目录")
         if args.live and s["stage"] in ("ready","pairing"):
@@ -169,6 +171,8 @@ def monitor(args):
             except pywintypes.error as exc:
                 if exc.winerror != 1168:
                     raise
+                if args.live and (store.root / "停止设备采集").exists():
+                    return
                 time.sleep(2)
         source = "studio-" + hashlib.sha256(serial.encode()).hexdigest()[:12]
         if s.get("source",source) != source:
@@ -322,9 +326,14 @@ def main():
                     return win32cred.CredRead(target(args.host),win32cred.CRED_TYPE_GENERIC)["LastWritten"]
                 last_write = revised()
                 while last_write == revised():
+                    if args.live and (Path(args.data) / "停止设备采集").exists():
+                        return
                     time.sleep(3)
             else:
-                time.sleep(30)
+                for _ in range(30):
+                    if args.live and (Path(args.data) / "停止设备采集").exists():
+                        return
+                    time.sleep(1)
 
 
 if __name__ == "__main__":
