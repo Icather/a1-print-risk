@@ -132,7 +132,7 @@ class PipelineTests(unittest.TestCase):
                 rows, {"archives/1/download": sliced((16, 17))}) as (client, _):
             sync(store, client, "lab", 2)
             for r in rows:
-                store.observe("lab", r["id"], "human", "manual-v1", "visibly_complete")
+                store.observe("lab", r["id"], "human", "manual-v1", "visibly_complete",evidence={"confirmed_without_video":True})
             self.assertEqual([r["plate"] for r in store.dataset()], [16])
 
     def test_corrupt_archive_retains_attempt_and_can_be_repaired(self):

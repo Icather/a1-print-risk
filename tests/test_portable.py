@@ -78,7 +78,14 @@ class PortableTests(unittest.TestCase):
             self.assertFalse(dlg.send.isEnabled())
             dlg.reject()
             self.add_run()
-            self.store.observe("fixture", 2, "human", "manual", "visibly_complete", evidence={})
+            self.store.observe(
+                "fixture",
+                2,
+                "human",
+                "manual",
+                "visibly_complete",
+                evidence={"confirmed_without_video": True},
+            )
             key = rid(next(iter(local_rows(self.store))))
             dlg = GitHubDialog(None, self.root, key)
             self.assertTrue(dlg.bundle)
@@ -123,7 +130,14 @@ class PortableTests(unittest.TestCase):
         from a1risk.portable import read_bundle, save_bundle
 
         self.add_run()
-        self.store.observe("fixture", 2, "human", "review", "visibly_complete")
+        self.store.observe(
+            "fixture",
+            2,
+            "human",
+            "review",
+            "visibly_complete",
+            evidence={"confirmed_without_video": True},
+        )
         bundle = api(self.store, "preview", {})["bundle"]
         dest = self.root / "打印 01.a1data"
         save_bundle(dest, bundle)
@@ -168,7 +182,11 @@ class PortableTests(unittest.TestCase):
         self.wait_idle(window)
         self.assertEqual(window.pages.currentIndex(), 1)
         self.assertEqual(window.jobs.count(), 1)
-        window.choices["visibly_complete"].click()
+        with patch("a1risk.portable.confirm", return_value=False):
+            window.choices["visibly_complete"].click()
+        self.assertFalse(window.eligible(window.row))
+        with patch("a1risk.portable.confirm", return_value=True):
+            window.choices["visibly_complete"].click()
         self.wait_idle(window)
         self.assertTrue(window.eligible(window.row))
 
@@ -183,7 +201,8 @@ class PortableTests(unittest.TestCase):
             dlg.reject()
 
         QTimer.singleShot(50, pick_failure)
-        window.choices["visible_failure"].click()
+        with patch("a1risk.portable.confirm", return_value=True):
+            window.choices["visible_failure"].click()
         self.wait_idle(window)
         self.assertEqual(window.row["reason"], "warp")
         self.assertEqual(window.row["annotation"]["layer"], 23)
@@ -262,7 +281,14 @@ class PortableTests(unittest.TestCase):
         from a1risk.portable import Window
 
         self.add_run()
-        self.store.observe("fixture", 2, "human", "review", "visibly_complete")
+        self.store.observe(
+            "fixture",
+            2,
+            "human",
+            "review",
+            "visibly_complete",
+            evidence={"confirmed_without_video": True},
+        )
         dest = self.root / "离线贡献样本.a1data"
         window = Window(self.root)
         self.addCleanup(window.deleteLater)

@@ -96,12 +96,19 @@ def analyze(store, source, detector):
         ORDER BY run
     """, (source, detector.method)).fetchall()
     done = errors = 0
+    from .privacy import paused
     for row in rows:
+        if paused(store.root):
+            break
         try:
             evidence = []
             for second, frame in sample_frames(store.object_path(row["video"])):
+                if paused(store.root):
+                    break
                 result = detector.classify(frame) if frame else {"state": "unclear", "reason": "无可解码画面"}
                 evidence.append({"second": second, **result})
+            if paused(store.root):
+                break
             state = row["state"].lower()
             store.observe(source, row["run"], "vision", detector.method + "/" + state,
                           verdict(evidence, state), row["video"], evidence)

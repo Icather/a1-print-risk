@@ -61,6 +61,7 @@ class SuiteTests(unittest.TestCase):
             {
                 **row,
                 "label": label,
+                "confirmed_without_video": True,
                 "reason": None,
                 "share_annotation": shared,
                 "annotation": self.note if annotation is None else annotation,

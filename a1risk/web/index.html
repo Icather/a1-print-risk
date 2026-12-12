@@ -3,12 +3,13 @@
 <head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>a1炸单检测套件</title>
-<link rel="stylesheet" href="/app.css"><script defer src="/app.js"></script>
+<link rel="stylesheet" href="/app.css"><script defer src="/app.js?v=0.6.0"></script>
 </head>
 <body>
 <header><div class="bar">
 <div class="brand"><b>a1</b>炸单检测套件</div>
 <button id="pair" class="plain">连接打印机</button>
+<button id="record" class="plain">记录已关</button>
 <div class="spacer"></div>
 <button id="settings">同步设置</button><button id="import">导入贡献包</button><button id="pool">接收库</button>
 <input id="file" hidden type="file" accept=".a1data">
@@ -30,7 +31,7 @@
 <div class="choices"><button data-label="visibly_complete">外观完成</button><button data-label="visible_failure">炸单</button><button data-label="unknown">无法判断</button></div>
 <div id="causes" hidden><p>选择主要原因</p><div id="reasons"></div></div>
 </section>
-<div class="empty" id="none" hidden><h2>这里还没有打印记录</h2><p>连接 A1 后照常从 Studio 发单，开启延时摄影即可在这里查看画面。</p><button id="start" class="primary">连接 A1</button></div>
+<div class="empty" id="none" hidden><h2>这里还没有打印记录</h2><p>录像可选，无录像时请本人核对实物并确认反馈准确。</p><button id="start" class="primary">连接 A1</button></div>
 </div>
 <footer><span>切片和录像保存在本机。贡献包仅包含筛选后的参数、标签和去重标识。</span><span id="receiver"></span></footer>
 </main>

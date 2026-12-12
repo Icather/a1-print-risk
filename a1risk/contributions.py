@@ -17,6 +17,7 @@ from .annotations import ISSUES, validate_annotation
 
 FORMAT = "a1risk/1"
 ANNOTATED = "a1risk/2"
+CONFIRMED = "a1risk/3"
 LIMIT = 500
 MAX_BYTES = 2 * 1024 * 1024
 HEX = re.compile("[0-9a-f]{64}")
@@ -135,6 +136,17 @@ def local_rows(store):
 def candidate(row):
     if row["state"] not in FINISHED:
         return None, "进行中"
+    evidence = json.loads(row["evidence"] or "null")
+    if (
+        not row["video"]
+        and row["label"] != "unknown"
+        and not (
+            row["origin"] == "human"
+            and isinstance(evidence, dict)
+            and evidence.get("confirmed_without_video") is True
+        )
+    ):
+        return None, "无录像 · 待本人确认"
     if not row["features"]:
         return None, "缺切片或盘号待确认"
     raw = json.loads(row["features"])
@@ -147,7 +159,6 @@ def candidate(row):
     safe = features(raw)
     if not {"layer_count", "max_z_mm", "estimated_grams"} <= safe.keys():
         return None, "缺少必要切片参数"
-    evidence = json.loads(row["evidence"] or "null")
     reason = evidence.get("reason") if isinstance(evidence, dict) else None
     failure = row["label"] == "visible_failure"
     result = {
@@ -160,6 +171,8 @@ def candidate(row):
         if row["video"]
         else None,
     }
+    if not row["video"]:
+        result["confirmed_without_video"] = True
     if (
         isinstance(evidence, dict)
         and evidence.get("share_annotation") is True
@@ -235,7 +248,12 @@ def prepare(store, include_vision=False, endpoint=None, only=None, *, public=Fal
         r["data"] and ("annotation" in r["data"] or r["data"]["reason"] not in (None, *LEGACY_REASONS))
         for r in records
     )
-    body = {"format": ANNOTATED if detailed else FORMAT, "author": author(store), "records": records}
+    offline = any(r["data"] and not r["data"]["recording"] for r in records)
+    body = {
+        "format": CONFIRMED if offline else ANNOTATED if detailed else FORMAT,
+        "author": author(store),
+        "records": records,
+    }
     body["signature"] = key(store).sign(canonical(body)).hex()
     validate(body)
     return body
@@ -249,13 +267,16 @@ def check(condition):
 def validate_data(data, version=FORMAT):
     fields = {"features", "toolpath", "origin", "target", "reason", "recording"}
     check(isinstance(data, dict))
-    if version == ANNOTATED and "annotation" in data:
+    if version == CONFIRMED and data.get("recording") is None:
+        fields.add("confirmed_without_video")
+        check(data.get("confirmed_without_video") is True and data.get("origin") == "human")
+    if version in (ANNOTATED, CONFIRMED) and "annotation" in data:
         fields.add("annotation")
     check(set(data) == fields)
     check(type(data["target"]) is int and data["target"] in (0, 1))
     check(data["origin"] in ("human", "vision"))
     check(data["reason"] is None or (data["target"] == 1 and data["reason"] in REASONS))
-    check(version == ANNOTATED or data["reason"] in (None, *LEGACY_REASONS))
+    check(version in (ANNOTATED, CONFIRMED) or data["reason"] in (None, *LEGACY_REASONS))
     check(isinstance(data["toolpath"], str) and HEX.fullmatch(data["toolpath"]))
     recording = data["recording"]
     check(
@@ -294,7 +315,7 @@ def validate_data(data, version=FORMAT):
 def validate(bundle):
     check(isinstance(bundle, dict) and set(bundle) == {"format", "author", "records", "signature"})
     check(
-        bundle["format"] in (FORMAT, ANNOTATED)
+        bundle["format"] in (FORMAT, ANNOTATED, CONFIRMED)
         and isinstance(bundle["author"], str)
         and HEX.fullmatch(bundle["author"])
     )
@@ -377,6 +398,8 @@ def received_rows(store, include_vision=False, *, with_local=False):
             yield [row["author"], row["sample"]], json.loads(row["payload"])
 
     for identity, data in samples():
+        if data["recording"] is None and data.get("confirmed_without_video") is not True:
+            continue
         if data["origin"] == "vision" and not include_vision:
             continue
         group = data["recording"] or tuple(identity)
@@ -387,6 +410,7 @@ def received_rows(store, include_vision=False, *, with_local=False):
                 "features": data["features"],
                 "target": data["target"],
                 "label_origin": data["origin"],
+                **({"confirmed_without_video": True} if data.get("confirmed_without_video") else {}),
                 "reason": data["reason"],
                 **({"annotation": data["annotation"]} if "annotation" in data else {}),
             }

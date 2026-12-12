@@ -5,17 +5,20 @@ import io
 import ipaddress
 import json
 import os
-from pathlib import Path
 import queue
+import re
 import subprocess
 import sys
 import tempfile
 import threading
 import time
 from contextlib import contextmanager
+from pathlib import Path
 
-from .local_printer import Storage, credentials, telemetry
+from . import bambu_cloud, privacy
+from .local_printer import credentials, telemetry
 from .pair import target
+from .store import open_store
 from .vision import FRACTIONS
 
 launch_lock = threading.Lock()
@@ -29,7 +32,9 @@ def state(root):
 def address(host):
     try:
         ip = ipaddress.IPv4Address(host)
-        if ip.is_private and not (ip.is_loopback or ip.is_link_local or ip.is_reserved or ip.is_unspecified):
+        if ip.is_private and not (
+            ip.is_loopback or ip.is_link_local or ip.is_reserved or ip.is_unspecified
+        ):
             return str(ip)
     except ValueError:
         pass
@@ -37,6 +42,8 @@ def address(host):
 
 
 def profile_host(root):
+    if root.parent.name == "多机" and re.fullmatch("云端A1-[0-9a-f]{12}", root.name):
+        return root.name
     if root.parent.name == "多机" and root.name.startswith("A1-"):
         try:
             return address(root.name[3:])
@@ -52,7 +59,7 @@ def home(root):
 def profiles(root):
     base = home(root)
     yield base
-    for path in sorted((base / "多机").glob("A1-*")):
+    for path in sorted((base / "多机").glob("*")):
         if profile_host(path) and path.is_dir() and path.resolve() == path:
             yield path
 
@@ -60,7 +67,7 @@ def profiles(root):
 def new_profile(root, host):
     host = address(host)
     base = home(root)
-    if not state(base).get("host"):
+    if not (state(base).get("host") or state(base).get("source")):
         raise ValueError("请先在主库连接第一台 A1")
     if any((state(p).get("host") or profile_host(p)) == host for p in profiles(root)):
         raise ValueError("这台 A1 已在列表中，请打开对应的窗口")
@@ -77,6 +84,7 @@ def pairing_lock(root):
     with launch_lock, (home(root) / "设备配对.lock").open("a+b") as lock:
         if os.name == "nt":
             import msvcrt
+
             lock.seek(0)
             try:
                 msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1)
@@ -116,11 +124,16 @@ def discover(root, *, fleet=False):
                         and ipaddress.ip_address(conn.raddr.ip).is_private
                     ):
                         hosts.add(conn.raddr.ip)
-            if name in ("a1打印贡献中心.exe", "a1炸单检测套件.exe") or name.startswith("python") or (
-                getattr(sys, "frozen", False) and name == Path(sys.executable).name.lower()
+            if (
+                name in ("a1打印贡献中心.exe", "a1炸单检测套件.exe")
+                or name.startswith("python")
+                or (getattr(sys, "frozen", False) and name == Path(sys.executable).name.lower())
             ):
                 cmd = p.cmdline()
-                if "--live" in cmd and ("a1risk.acceptance" in cmd or "--record" in cmd):
+                if "--live" in cmd and any(
+                    arg in cmd
+                    for arg in ("a1risk.acceptance", "--record", "--cloud-record", "a1risk.bambu_cloud")
+                ):
                     data = cmd[cmd.index("--data") + 1] if "--data" in cmd else "运行数据"
                     worker_root = (Path(p.cwd()) / data).resolve()
                     workers.add(worker_root)
@@ -137,11 +150,17 @@ def discover(root, *, fleet=False):
             ca = cached
             break
     host = live.get("host") or profile_host(root) or (next(iter(hosts)) if len(hosts) == 1 else "")
+    cloud = (root / bambu_cloud.SESSION).is_file()
+    if cloud:
+        host = live.get("cloud_label", "云端 A1")
     result = {
         "host": host,
         "choices": sorted(hosts),
         "ca": str(ca) if ca.is_file() else "",
         "running": root.resolve() in workers,
+        "cloud": cloud,
+        "paused": privacy.paused(root),
+        "video_enabled": live.get("video_enabled", True) and not cloud,
         "watch": live.get("studio_watch", not profile_host(root)),
         "stage": live.get("stage"),
         "error": live.get("last_error"),
@@ -151,19 +170,29 @@ def discover(root, *, fleet=False):
         result["fleet"] = []
         for path in profiles(root):
             data = state(path)
-            result["fleet"].append((path, data.get("host") or profile_host(path), path in workers,
-                                    data.get("stage"), data.get("report", {}).get("mc_percent"),
-                                    bool(data.get("last_error"))))
+            name = data.get("cloud_label") if (path / bambu_cloud.SESSION).exists() else data.get("host")
+            result["fleet"].append(
+                (
+                    path,
+                    name or profile_host(path),
+                    path in workers,
+                    data.get("stage"),
+                    data.get("report", {}).get("mc_percent"),
+                    bool(data.get("last_error")),
+                )
+            )
     return result
 
 
-def start(root, host, code, *, certificate="", watch=True):
+def start(root, host, code, *, certificate="", watch=True, video=True):
     import win32cred
 
     with pairing_lock(root):
         info = discover(root)
         if info["running"]:
             raise ValueError("这个样本库的采集器已经启动")
+        if info["cloud"]:
+            raise ValueError("此设备已选择拓竹账号模式，请使用桌面版开启记录")
         host = address(host)
         live = state(root)
         if (live.get("host") or profile_host(root) or host) != host:
@@ -176,8 +205,11 @@ def start(root, host, code, *, certificate="", watch=True):
 
         raw = Path(cert).read_bytes()
         try:
-            certs = (x509.load_pem_x509_certificates(raw) if b"-----BEGIN" in raw
-                     else [x509.load_der_x509_certificate(raw)])
+            certs = (
+                x509.load_pem_x509_certificates(raw)
+                if b"-----BEGIN" in raw
+                else [x509.load_der_x509_certificate(raw)]
+            )
             pem = b"".join(c.public_bytes(Encoding.PEM) for c in certs)
         except ValueError as exc:
             raise ValueError("请使用有效的打印机 CA 证书") from exc
@@ -190,11 +222,11 @@ def start(root, host, code, *, certificate="", watch=True):
             try:
                 serial, password, ctx = credentials(host, pending, supplied=code)
             except Exception as exc:
-                raise ValueError("无法核对 A1 身份或读取已保存的访问码，请检查证书、地址和配对信息") from exc
+                raise ValueError(
+                    "无法核对 A1 身份或读取已保存的访问码，请检查证书、地址和配对信息"
+                ) from exc
             check_identity(root, host, serial)
             pending.replace(cached)
-        with Storage(host, password, ctx) as ftp:
-            ftp.timelapses()
         q = queue.Queue()
         client = telemetry(host, serial, password, ctx, q)
         try:
@@ -234,6 +266,7 @@ def start(root, host, code, *, certificate="", watch=True):
         cmd += [
             "--live",
             *(["--studio-watch"] if watch else []),
+            *([] if video else ["--no-video"]),
             "--data",
             str(root.resolve()),
             "--host",
@@ -243,14 +276,38 @@ def start(root, host, code, *, certificate="", watch=True):
             "--metadata",
             folder,
         ]
+        return launch(root, cmd)
+
+
+def start_cloud(root):
+    with pairing_lock(root):
+        if discover(root)["running"]:
+            raise ValueError("此设备已有记录进程")
+        bambu_cloud.credentials(root)
+        args = ["--cloud-record"] if getattr(sys, "frozen", False) else ["-m", "a1risk.bambu_cloud"]
+        return launch(root, [sys.executable, *args, "--live", "--data", str(root)])
+
+
+def launch(root, cmd):
+    with open_store(root) as store:
+        privacy.resume(store)
+    try:
         with (root / "采集服务.log").open("ab") as log:
-            child = subprocess.Popen(cmd, stdout=log, stderr=log, creationflags=subprocess.CREATE_NO_WINDOW,
-                                     env=dict(os.environ, PYINSTALLER_RESET_ENVIRONMENT="1"))
-        try:
-            child.wait(timeout=1)
-        except subprocess.TimeoutExpired:
-            return {"started": True}
-        raise ValueError("采集器异常退出，请查看数据目录中的采集服务日志")
+            child = subprocess.Popen(
+                cmd,
+                stdout=log,
+                stderr=log,
+                creationflags=subprocess.CREATE_NO_WINDOW,
+                env=dict(os.environ, PYINSTALLER_RESET_ENVIRONMENT="1"),
+            )
+        child.wait(timeout=1)
+    except subprocess.TimeoutExpired:
+        return {"started": True}
+    except OSError:
+        privacy.pause(root)
+        raise
+    privacy.pause(root)
+    raise ValueError("采集器未能启动，请查看设备提示或采集服务日志")
 
 
 def sample_video(path):

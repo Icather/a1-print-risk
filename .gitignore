@@ -16,6 +16,11 @@ build/
 .env
 .env.*
 *.a1data
+*.dpapi
+*.dpapi.new
+连续采集.json
+打印机证书.cer
+多机/
 *.spec
 *.sqlite3-*
 *.db

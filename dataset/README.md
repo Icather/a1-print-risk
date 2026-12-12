@@ -8,6 +8,8 @@
 
 ## 文件规则
 
+含无录像样本的批次采用 `a1risk/3`。其中每个 `recording=null` 的有效样本必须来自人工复核并包含布尔值 `confirmed_without_video=true`。无录像时可附标签与层号，禁止附画面笔画。禁止由工具、AI 或批处理替用户确认。旧版缺少确认的无录像贡献包需要回到原始库逐单重新复核。已撤回记录的 `data=null` 不受该字段要求影响。
+
 - 从上游 main 创建独立分支。每个数据 PR 只新增一个常规文件 `dataset/contributions/<author>/<sha256>.json`。不得删除、修改旧文件或夹带代码。分支名使用 `a1-data-` 加摘要前 24 位。
 - 文件内容是套件签名包的原始字节，与规范化的 `.a1data` 一致。UTF-8 无 BOM、无末尾换行，键排序，分隔符无空白。路径中的 author 是 64 位小写十六进制 Ed25519 公钥，sha256 是含签名完整文件的 SHA-256 小写十六进制摘要。
 - [签名与字段规则](../a1risk/contributions.py)支持 `a1risk/1` 和 `a1risk/2`。每包最多 500 条、2 MiB。只接收 `origin=human` 或 `data=null` 的撤回。可选标注受[涂绘与层号规则](../a1risk/annotations.py)限制。不要手工编辑或重签。

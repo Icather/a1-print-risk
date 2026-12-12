@@ -28,6 +28,7 @@ from PySide6.QtWidgets import (
     QApplication,
     QDialog,
     QFileDialog,
+    QInputDialog,
     QListWidget,
     QMainWindow,
     QMenu,
@@ -38,9 +39,10 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from . import dashboard, desktop
+from . import dashboard, desktop, manual_slice, privacy
 from .annotation_ui import Review, overlay
 from .annotations import ISSUES
+from .bambu_ui import Account
 from .contributions import FINISHED, MAX_BYTES, canonical, init, validate
 from .desktop_ui import STYLE, Form, artwork, button, card, label, layout
 from .fleet_ui import manage
@@ -143,6 +145,12 @@ class Operation(QRunnable):
                     value = forecast(store, self.params["path"])
                 elif self.action == "connect":
                     value = desktop.start(store.root, **self.params)
+                elif self.action == "cloud":
+                    value = desktop.start_cloud(store.root)
+                elif self.action == "inspect_slice":
+                    value = manual_slice.inspect(self.params["path"])
+                elif self.action == "attach_slice":
+                    value = manual_slice.attach(store, **self.params)
                 else:
                     value = dashboard.api(store, self.action, self.params)
             self.result.ready.emit(self.callback, value, "")
@@ -185,7 +193,12 @@ class Window(QMainWindow):
             tab.setCheckable(True)
         self.review_tab.setChecked(True)
         top.addStretch()
-        self.connect_btn = button(top, "连接打印机", self.pair, "link")
+        self.record_btn = button(top, "记录已关", self.toggle_recording, "tab")
+        self.record_btn.setCheckable(True)
+        self.record_btn.setToolTip(
+            "仅控制当前设备。关闭时停止记录、切片监听和后续自动同步，不影响打印。"
+        )
+        button(top, "拓竹账号", lambda: Account(self).exec(), "link")
         button(top, "多机管理", lambda: manage(self))
         button(top, "GitHub 贡献", self.github, "primary")
         body = layout(gap=12)
@@ -203,6 +216,7 @@ class Window(QMainWindow):
         body.addLayout(bottom)
         self.status = label(bottom, "正在打开样本库…", "muted", stretch=1)
         self.sync = label(bottom, "", "muted")
+        self.connect_btn = button(bottom, "连接打印机", self.pair, "link")
         button(bottom, "接收库", self.pool, "link")
         button(bottom, "同步设置", self.settings, "link")
         button(bottom, "打开数据目录", self.open_root, "link").setToolTip(str(self.root))
@@ -235,7 +249,7 @@ class Window(QMainWindow):
         self.head = label(left, "记录第一盘打印", "hero")
         self.tip = label(
             left,
-            "用局域网地址和访问码连接 A1。可从 Studio 自动发现，或手动选择打印机证书。发单时请开启延时摄影。",
+            "可用局域网或拓竹账号接入 A1。录像可选，无录像时请本人核对实物并确认反馈准确。",
             "muted",
             True,
         )
@@ -290,6 +304,7 @@ class Window(QMainWindow):
         self.title = label(top, "", "brand", stretch=1)
         self.title.setMinimumWidth(0)
         self.title.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+        self.attach_btn = button(top, "关联切片", self.choose_slice, "link")
         self.exclude = button(top, "排除此单", self.toggle_exclude)
         self.subtitle = label(details, "", "muted")
         self.photo = label(details, "", "image", stretch=1)
@@ -323,6 +338,8 @@ class Window(QMainWindow):
         self.tray.setToolTip(NAME)
         menu = QMenu(self)
         menu.addAction("显示套件", self.restore)
+        self.tray_record = menu.addAction("开启本机记录", self.toggle_recording)
+        self.tray_record.setEnabled(False)
         menu.addAction("打开数据目录", self.open_root)
         menu.addSeparator()
         menu.addAction("退出套件", self.exit_app)
@@ -427,8 +444,25 @@ class Window(QMainWindow):
             self.status.setText("本地处理  ·  原始切片与录像留在本机")
         rec, records = info["recorder"], info["records"]
         running = rec["running"]
-        self.connect_btn.setText("●  采集中  ·  " + rec["host"] if running else "连接打印机")
-        self.sync.setText("自动同步已开启" if info["auto"] else "自动同步已关闭")
+        stopping = running and rec.get("paused")
+        self.record_btn.setChecked(running)
+        self.record_btn.setText("正在停止…" if stopping else "● 记录已开" if running else "○ 记录已关")
+        self.record_btn.setEnabled(not stopping)
+        self.tray_record.setEnabled(not stopping)
+        self.tray_record.setText(
+            ("停止记录" if running else "开启记录") + " · " + (rec["host"] or "当前设备")
+        )
+        self.tray.setToolTip(self.windowTitle() + " · " + self.record_btn.text())
+        self.connect_btn.setText(rec["host"] if running or rec.get("cloud") else "连接打印机")
+        self.sync.setText(
+            "自动同步已暂停"
+            if rec.get("paused") and info["auto"]
+            else "自动同步已开启"
+            if info["auto"]
+            else ""
+        )
+        if stopping:
+            QTimer.singleShot(1000, self.refresh)
         self.warning.setText(info["error"] or rec["error"] or "")
         self.warning.setVisible(bool(self.warning.text()))
         if not self.predict_tab.isChecked():
@@ -437,11 +471,13 @@ class Window(QMainWindow):
             self.step.setText("设备采集中" if running else "准备采集")
             self.head.setText("等待第一盘记录" if running else "记录第一盘打印")
             self.tip.setText(
-                "发单时请开启延时摄影。记录会自动出现在这里。"
+                "记录会自动出现在这里。无录像时请核对实物，缺少切片时可手动关联。"
                 if running
-                else "用局域网地址和访问码连接 A1。可从 Studio 自动发现，或手动选择打印机证书。发单时请开启延时摄影。"
+                else "可用局域网或拓竹账号接入 A1。录像可选，无录像时请本人核对实物并确认反馈准确。"
             )
-            self.start.setText("查看采集状态" if running else "连接 A1")
+            self.start.setText(
+                "查看采集状态" if running else "开启云端记录" if rec.get("cloud") else "连接 A1"
+            )
             return
         n = sum(self.eligible(r) for r in records)
         self.count.setText(
@@ -482,6 +518,7 @@ class Window(QMainWindow):
             btn.setChecked(bool(r and r["label"] == key))
             btn.setEnabled(bool(r and r["state"] in FINISHED))
         self.exclude.setEnabled(bool(r))
+        self.attach_btn.setVisible(bool(r and r["state"] in FINISHED and not r["has_slice"]))
         self.annotate.setEnabled(bool(r and r["state"] in FINISHED))
         self.exclude.setText("恢复贡献" if r and r["excluded"] else "排除此单")
         self.title.setText(description(r) if r else "此筛选下暂无记录")
@@ -522,7 +559,15 @@ class Window(QMainWindow):
             b.hide()
         self.photo.clear()
         if not r or not r["video"]:
-            self.photo.setText("暂无录像，可根据现场结果复核" if r else "选择其他筛选条件查看打印记录")
+            self.photo.setText(
+                (
+                    "无录像 · 已由本人确认反馈准确"
+                    if r.get("confirmed_without_video")
+                    else "无录像 · 请核对本盘实物再确认结果\n无法核实时请选择「无法判断」"
+                )
+                if r
+                else "选择其他筛选条件查看打印记录"
+            )
             return
         self.photo.setText("正在提取延时画面…")
         self.dispatch("frames", {"id": r["id"]}, lambda result, err: self.frames_ready(key, result, err))
@@ -574,8 +619,75 @@ class Window(QMainWindow):
     def github(self):
         GitHubDialog(self, self.root, self.row["id"] if self.row else None).exec()
 
+    def choose_slice(self):
+        row = self.row
+        path, _ = QFileDialog.getOpenFileName(
+            self, "选择本盘实际使用的切片", "", "切片文件 (*.3mf *.gcode)"
+        )
+        if not path:
+            return
+
+        def picked(plates):
+            options = {
+                f"第 {n} 盘  ·  {item['features'].get('layer_count') or '—'} 层": n
+                for n, item in plates.items()
+            }
+            title, ok = QInputDialog.getItem(
+                self, "核对实际打印盘号", Path(path).name, list(options), 0, False
+            )
+            if not ok or not confirm(
+                self, f"确认此文件的「{title}」就是所选记录实际打印的切片？将保存在本机并用于预测。"
+            ):
+                return
+            plate = options[title]
+            self.dispatch(
+                "attach_slice",
+                {
+                    "path": path,
+                    "plate": plate,
+                    "toolpath": plates[plate]["gcode_sha256"],
+                    "selected": row["id"],
+                    "version": row["version"],
+                },
+                lambda _: self.refresh(),
+                "正在关联切片…",
+            )
+
+        self.dispatch("inspect_slice", {"path": path}, picked, "正在检查切片…")
+
+    def toggle_recording(self):
+        if not self.info:
+            return
+        running = self.info["recorder"]["running"]
+        self.record_btn.setChecked(running)
+        if running:
+            try:
+                privacy.pause(self.root)
+            except OSError:
+                QMessageBox.warning(
+                    self, NAME, "无法写入停止标记，请检查数据目录权限，当前记录可能仍在运行。"
+                )
+                return
+            self.record_btn.setText("正在停止…")
+            self.record_btn.setEnabled(False)
+            self.tray_record.setEnabled(False)
+            self.stopping(None)
+        elif not self.busy and not QApplication.activeModalWidget():
+            self.restore()
+            self.pair()
+
     def pair(self):
         rec = self.info["recorder"]
+        if not rec["running"] and rec.get("cloud"):
+            if confirm(
+                self,
+                f"开启 {rec['host']} 的状态记录？仅从现在开始订阅状态，不获取历史、切片或录像。已设置的自动同步将恢复。",
+            ):
+                self.dispatch("cloud", {}, lambda _: self.refresh(), "正在连接拓竹云端…")
+            return
+        if not rec["running"] and desktop.profile_host(self.root).startswith("云端A1-"):
+            Account(self).exec()
+            return
         dlg = Form(self, "设备采集" if rec["running"] else "连接局域网 A1")
         if rec["running"]:
             stage = {
@@ -585,7 +697,7 @@ class Window(QMainWindow):
                 "pairing": "正在连接",
             }.get(rec["stage"], "正在采集")
             dlg.note(f"{rec['host']}    ·    {stage}")
-            dlg.note("停止采集不会中止打印。正在归档时建议等待完成，避免漏收附件。")
+            dlg.note("关闭本机记录不会中止打印，不会删除历史。正在归档的附件可能不完整。")
             if dlg.confirm("停止设备采集"):
                 self.dispatch("stop", {}, self.stopping, "正在通知采集器停止…")
             return
@@ -609,6 +721,9 @@ class Window(QMainWindow):
 
         button(dlg.body, "选择证书文件…", choose, "link")
         watch = dlg.toggle("同时监听本机 Studio 切片，辅助匹配打印任务", rec.get("watch", True))
+        video = dlg.toggle("有延时录像时一并归档，关闭后不读取录像", rec.get("video_enabled", True))
+        if rec.get("paused"):
+            dlg.note("开启记录也会恢复已配置的自动同步和本机视觉任务。")
         if dlg.confirm("验证并开始采集"):
             self.dispatch(
                 "connect",
@@ -617,17 +732,30 @@ class Window(QMainWindow):
                     "code": code.text(),
                     "certificate": cert.text(),
                     "watch": watch.isChecked(),
+                    "video": video.isChecked(),
                 },
                 lambda _: self.refresh(),
-                "正在验证设备与 SD 卡，请稍候…",
+                "正在验证设备身份和实时状态，请稍候…",
             )
         code.clear()
 
     def stopping(self, _):
-        self.status.setText("已通知采集器停止，请等到顶部显示「连接打印机」后再退出。")
-        QTimer.singleShot(2500, self.refresh)
+        self.status.setText("正在停止本机记录，不影响实际打印。请等待「记录已关」。")
+        QTimer.singleShot(850, self.refresh)
 
     def change_row(self, action, **values):
+        if action == "review" and values.get("label") != "unknown" and not self.row["video"]:
+            row = self.row
+            answer = LABELS[values["label"]]
+            if not confirm(
+                self,
+                f"这盘没有录像。\n\n{local_time(row['day'])}  ·  {answer}\n我已亲自核对本盘实际打印结果，确认反馈及标注准确。\n\n确认保存吗？不确定时请选「无法判断」。",
+            ):
+                return
+            if not self.row or (row["id"], row["version"]) != (self.row["id"], self.row["version"]):
+                QMessageBox.warning(self, NAME, "记录已更新，请重新核对。")
+                return
+            values["confirmed_without_video"] = True
         self.dispatch(
             action,
             {"id": self.row["id"], "version": self.row["version"], **values},

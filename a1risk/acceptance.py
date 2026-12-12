@@ -13,6 +13,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from .local_printer import Storage, credentials, telemetry
+from . import privacy
 from .store import open_store
 
 ACTIVE = {"PREPARE", "RUNNING", "PAUSE", "SLICING"}
@@ -117,6 +118,33 @@ def video_duration(path):
     return float(info["format"]["duration"])
 
 
+def video_baseline(ftp, enabled):
+    if not enabled:
+        return None
+    try:
+        return ftp.timelapses()
+    except (OSError, ftplib.Error, ValueError):
+        return None
+
+
+def live_baseline(host, code, ctx, video):
+    try:
+        with Storage(host, code, ctx) as ftp:
+            files = packages(ftp)
+            return files, video_baseline(ftp, video)
+    except (OSError, ftplib.Error, ValueError):
+        # A working status subscription is sufficient for manual feedback.
+        return {}, None
+
+
+def ready_for_review(state, elapsed, next_job=False):
+    """End a live run with a usable slice, regardless of camera availability."""
+    return bool(state.get("package") and (
+        state.get("video") or state.get("before_video") is None
+        or not state.get("video_enabled", True) or next_job or elapsed >= 120
+    ))
+
+
 def match_video(store, ftp, state):
     current = ftp.timelapses()
     fresh = {p:s for p,s in current.items() if p not in state["before_video"] and s > 0}
@@ -135,6 +163,13 @@ def match_video(store, ftp, state):
 
 
 def record(store, s):
+    prior = store.db.execute("SELECT archive,chosen_plate FROM runs WHERE source=? AND run=?",
+                             (s["source"],s["run"])).fetchone()
+    if prior and prior["archive"] is not None and prior["archive"] < 0:
+        with store.db:
+            store.db.execute("UPDATE runs SET state=?,ended=? WHERE source=? AND run=?",
+                             (s.get("outcome","printing"),s.get("ended"),s["source"],s["run"]))
+        return
     store.record_run(s["source"], {"id":s["run"], "archive_id":s["run"] if s.get("package") else None,
         "plate_id":s.get("plate"), "status":s.get("outcome","printing"),
         "started_at":s["started"], "completed_at":s.get("ended")})
@@ -148,6 +183,7 @@ def close_live_run(root, state, reason=None):
     save(root / f"实打_{state['run']}.json",state)
     return {"stage":"pairing","created":now(),"report":dict(state["report"]),
             "studio_watch":state.get("studio_watch",True),
+            "video_enabled":state.get("video_enabled",True),
             "source":state["source"],"folder":state["folder"],"host":state["host"],"allow_device_file":True}
 
 
@@ -161,6 +197,7 @@ def monitor(args):
             s["folder"] = folder
         if args.live:
             s["studio_watch"] = args.studio_watch
+            s["video_enabled"] = not args.no_video
         if s["folder"] != folder or s["host"] != args.host:
             raise ValueError("验收记录属于另一任务，请使用独立的数据目录")
         if args.live and s["stage"] in ("ready","pairing"):
@@ -196,6 +233,8 @@ def monitor(args):
                     event = q.get(timeout=1)
                 except queue.Empty:
                     event = {}
+                if args.live and privacy.paused(store.root):
+                    return
                 if "connection" in event:
                     raise PermissionError("状态订阅失败，检查访问码和打印机的局域网权限")
                 prior = dict(s["report"])
@@ -203,10 +242,11 @@ def monitor(args):
                 machine = s["report"].get("gcode_state")
                 if args.live and s["stage"]=="collecting":
                     elapsed = time.time() - datetime.fromisoformat(s["ended"]).timestamp()
-                    if machine in ACTIVE or elapsed >= 600:
+                    ready = ready_for_review(s, elapsed, machine in ACTIVE)
+                    if ready or machine in ACTIVE or elapsed >= 120:
                         incoming = s["report"]
                         s["report"] = prior
-                        s = close_live_run(store.root,s,"下一单已开打或归档等待超时，缺失附件待核对")
+                        s = close_live_run(store.root,s,None if ready else "缺少切片，可手动关联后复核")
                         s["report"] = incoming
                         due = 0
                 if args.live and s["stage"]=="printing" and machine in ACTIVE and prior.get("gcode_file") and (
@@ -242,15 +282,17 @@ def monitor(args):
                     due = time.monotonic()+30
                     try:
                         if s["stage"] == "pairing" and machine in {"IDLE","FINISH","FAILED"}:
-                            with Storage(args.host,code,ctx) as ftp:
-                                videos = ftp.timelapses()
-                                files = packages(ftp)
+                            if args.live:
+                                files, videos = live_baseline(args.host,code,ctx,not args.no_video)
+                            else:
+                                with Storage(args.host,code,ctx) as ftp:
+                                    files = packages(ftp)
+                                    videos = ftp.timelapses()
                             s.update(stage="ready",before_video=videos,before_packages=files,ready_at=now())
                         elif s["stage"] == "pairing" and machine in ACTIVE:
                             if not args.live:
                                 raise ValueError("设备已有任务运行，无法取得本单开打前的录像清单")
-                            with Storage(args.host,code,ctx) as ftp:
-                                videos = ftp.timelapses()
+                            _, videos = live_baseline(args.host,code,ctx,not args.no_video)
                             s.update(stage="printing",run=time.time_ns()//1000000,started=None,
                                 observed_at=now(),baseline_phase="during_print",before_video=videos,
                                 before_packages={},allow_device_file=True)
@@ -263,9 +305,11 @@ def monitor(args):
                                 if not s.get("package") and (not args.live or s.get("confirmed_file")):
                                     match_package(store,ftp,s,folder if not args.live or args.studio_watch else None)
                                     record(store,s)
-                                if s["stage"]=="collecting" and not s.get("video"):
+                                if (s["stage"]=="collecting" and not s.get("video") and not args.no_video
+                                        and s.get("before_video") is not None):
                                     match_video(store,ftp,s)
-                            if s.get("video") and s.get("package"):
+                            if (s.get("video") and s.get("package")) or (
+                                    args.live and s["stage"]=="collecting" and ready_for_review(s,0)):
                                 s["stage"]="accepted"
                                 if args.live:
                                     s = close_live_run(store.root,s)
@@ -291,7 +335,12 @@ def main():
     parser.add_argument("--data",default="运行数据")
     parser.add_argument("--live",action="store_true",help="接手正在进行的打印，归档后继续采集")
     parser.add_argument("--studio-watch", action="store_true", help="同时监听 Studio 本机切片")
+    parser.add_argument("--no-video", action="store_true", help="仅记录状态和切片，不访问延时录像")
     args = parser.parse_args()
+    if args.no_video and not args.live:
+        parser.error("首单录像验收不可关闭录像，请改用 --live")
+    if args.live and privacy.paused(args.data):
+        return
     if args.live and os.name=="nt":
         import msvcrt
         root = Path(args.data)
@@ -302,13 +351,14 @@ def main():
             msvcrt.locking(lock.fileno(),msvcrt.LK_NBLCK,1)
         except OSError:
             parser.error("此样本库已有采集服务")
-        (root/"停止设备采集").unlink(missing_ok=True)
+        if privacy.paused(root):
+            return
     if args.live and args.studio_watch:
         import threading
         from .studio_capture import run
         def watch():
             with open_store(args.data) as store:
-                run(store,args.metadata.resolve())
+                run(store,args.metadata.resolve(),live=True)
         threading.Thread(target=watch,daemon=True).start()
     while True:
         if args.live and (Path(args.data)/"停止设备采集").exists():

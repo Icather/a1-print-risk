@@ -21,6 +21,10 @@ def encode(bundle):
     validate(bundle)
     if any(row["data"] and row["data"]["origin"] != "human" for row in bundle["records"]):
         raise ValueError("公开库只接收人工复核记录或撤回")
+    for row in bundle["records"]:
+        data = row["data"]
+        if data and data["recording"] is None and data.get("confirmed_without_video") is not True:
+            raise ValueError("无录像记录缺少本人准确性确认，请在新版套件中重新复核")
     raw = canonical(bundle)
     digest = hashlib.sha256(raw).hexdigest()
     path = f"{PREFIX}{bundle['author']}/{digest}.json"

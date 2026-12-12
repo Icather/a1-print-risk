@@ -121,6 +121,8 @@ async function refresh(){
   info=await api("summary");
   const rec=info.recorder;
   $("pair").textContent=rec.running?"● 采集器运行中 · "+rec.host:"连接打印机";
+  $("record").textContent=rec.running?(rec.paused?"正在停止…":"记录已开 · 点击关闭"):"记录已关 · 点击开启";
+  $("record").disabled=rec.running&&rec.paused;
   const n=info.records.filter(r=>r.usable&&!r.excluded&&r.origin==="human").length;
   $("desc").textContent=info.records.length+" 次实打 · "+info.records.filter(r=>r.video).length+" 段录像 · "+n+" 条可贡献的人工样本";
   $("receiver").textContent="接收库已复核 "+info.received+" 条 · 自动同步"+(info.auto?"已开启":"已关闭");
@@ -130,7 +132,10 @@ async function refresh(){
 }
 async function review(label,reason=null){
   if(selected.annotation&&!confirm("改判会替换已有的层数和涂绘标注。保留标注请使用桌面版编辑，确认改判？"))return;
-  await api("review",{id:selected.id,version:selected.version,label,reason});
+  const item=selected;
+  const unrecorded=!item.video && label!=="unknown";
+  if(unrecorded && !confirm("此单没有录像。请核对本盘实物和结果，确认反馈准确后再保存。不确定请选「无法判断」。")) return;
+  await api("review",{id:item.id,version:item.version,label,reason,confirmed_without_video:unrecorded});
   await refresh(); message("已保存复核结果"+(info.auto?"，将在下一轮同步":""));
 }
 function pair(){
@@ -139,19 +144,21 @@ function pair(){
   if(rec.running){
     tag(b,"p","采集器正在运行 · "+rec.host);
     tag(b,"p",({printing:"正在打印 · "+rec.progress+"%",ready:"等待下一单",collecting:"等待录像写入",pairing:"正在连接设备"})[rec.stage]||rec.stage);
-    tag(b,"p","在 Studio 发单时开启延时摄影。关闭贡献页后，采集进程仍会运行。");
+    tag(b,"p","录像可选。没有录像时需本人确认反馈准确。关闭贡献页后，采集进程仍会运行。");
     action("停止设备采集",async()=>{
       if(!confirm("确定暂停本机记录？打印机将继续打印。"))return;
       await api("stop");$("dialog").close();message("已通知采集器停止");setTimeout(()=>refresh().catch(e=>message(e.message)),2500);
     },"");
     return;
   }
-  tag(b,"p","请先打开 Bambu Studio 并连接目标 A1。验证通过后将访问码保存到 Windows 凭据管理器，并在本机归档 Studio 新生成的切片、该设备任务与延时录像。");
+  if(rec.cloud){tag(b,"p","请从桌面版开启此账号设备的记录。");return;}
+  tag(b,"p","可从 Studio 自动发现设备和证书。记录包含任务及切片。开启后也会恢复已配置的自动同步。");
   const ip=field("打印机 IP",rec.host);
   if(rec.choices.length>1) tag(b,"p","Studio 当前连接的地址："+rec.choices.join("、"));
   const code=field("局域网访问码（已配对可留空）","","password");
+  const video=field("有延时录像时一并归档",rec.video_enabled,"checkbox");
   action("验证并开始采集",async()=>{
-    await api("connect",{host:ip.value.trim(),code:code.value});
+    await api("connect",{host:ip.value.trim(),code:code.value,video:video.checked});
     code.value="";$("dialog").close();await refresh();message("已启动采集");
   });
 }
@@ -209,6 +216,11 @@ $("modal").onsubmit=e=>e.preventDefault();
 $("close").onclick=()=>$("dialog").close();
 $("dialog").onclose=()=>{$("body").replaceChildren();$("actions").replaceChildren();};
 for(const id of ["pair","start"])click($(id),pair);
+click($("record"),async()=>{
+  if(!info.recorder.running){pair();return;}
+  await api("stop");message("正在停止本机记录，不影响打印");await refresh();
+  setTimeout(()=>refresh().catch(e=>message(e.message)),1500);
+});
 click($("settings"),settings);click($("share"),share);
 click($("pool"), async()=>{
   const data = await api("pool");

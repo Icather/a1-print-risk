@@ -96,7 +96,7 @@ class Storage(ftplib.FTP_TLS):
             raise OSError("归档空间不足，保留 SD 卡文件以便重试")
         self.voidcmd("TYPE I")
         with self.transfercmd("RETR " + path) as sock, sock.makefile("rb") as f:
-            digest = store.put(f, size)
+            digest = store.put(f, size, recording=True)
         self.voidresp()
         return digest
 

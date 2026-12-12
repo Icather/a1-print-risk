@@ -172,6 +172,7 @@ def build():
                         ".gcode",
                         ".avi",
                         ".log",
+                        ".dpapi",
                     ):
                         raise ValueError(f"构建目录意外包含用户数据 {rel}")
                     output.write(file, Path(FOLDER) / rel)

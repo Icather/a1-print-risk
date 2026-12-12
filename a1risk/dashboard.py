@@ -13,7 +13,7 @@ import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-from . import desktop
+from . import desktop, privacy
 from .annotations import FRAME_PCT, validate_annotation
 from .baseline import evaluate, reference_groups
 from .contributions import (
@@ -70,6 +70,10 @@ def public_row(row):
         "duration": raw.get("estimated_seconds"),
         "material": raw.get("plate_filaments") or raw.get("filament_type"),
         "video": bool(row["video"]),
+        "confirmed_without_video": bool(
+            not row["video"] and current and evidence.get("confirmed_without_video") is True
+        ),
+        "has_slice": bool(row["toolpath"]),
         "status": status,
         "label": row["label"],
         "origin": row["origin"],
@@ -81,7 +85,7 @@ def public_row(row):
         "rev": row["rev"] or 0,
         "observation": row["observation"],
         "version": hashlib.sha256(
-            canonical([row["toolpath"], row["video"], row["observation"]])
+            canonical([row["toolpath"], row["video"], row["observation"], row["state"]])
         ).hexdigest(),
     }
 
@@ -95,13 +99,15 @@ def submit(store, url, bundle):
 def automatic(root):
     while True:
         time.sleep(60)
+        if privacy.paused(root):
+            continue
         try:
             with delivery_lock, open_store(root) as store:
                 prefs = settings(store)
                 url = prefs.get("auto")
                 if url:
                     batch = prepare(store, prefs.get("vision") == "yes", url)
-                    if batch:
+                    if batch and not privacy.paused(root):
                         submit(store, url, batch)
         except Exception as exc:
             with open_store(root) as store:
@@ -111,6 +117,8 @@ def automatic(root):
 def automatic_vision(root):
     while True:
         time.sleep(60)
+        if privacy.paused(root):
+            continue
         try:
             with open_store(root) as store:
                 model = settings(store).get("model")
@@ -122,6 +130,8 @@ def automatic_vision(root):
                 ).fetchall()
                 errors = 0
                 for (source,) in sources:
+                    if privacy.paused(root):
+                        break
                     errors += analyze(store, source, detector)["vision_errors"]
                 configure(store, vision_error=f"{errors} 条录像分析失败" if errors else "")
         except Exception as exc:
@@ -145,9 +155,11 @@ def api(store, action, data):
             "received": sum(1 for _ in received_rows(store)),
         }
     if action == "connect":
-        return desktop.start(store.root, data["host"], data.get("code", ""))
+        return desktop.start(
+            store.root, data["host"], data.get("code", ""), video=data.get("video", True) is True
+        )
     if action == "stop":
-        (store.root / "停止设备采集").touch()
+        privacy.pause(store.root)
         return {"stopping": True}
     if action == "import":
         return receive(store, data["bundle"], trusted_file=True)
@@ -229,6 +241,10 @@ def api(store, action, data):
                 ):
                     raise ValueError("判定结果或原因无效")
                 evidence = {"reason": reason}
+                if not row["video"] and label != "unknown":
+                    if data.get("confirmed_without_video") is not True:
+                        raise ValueError("此单没有录像，请亲自核对并确认反馈准确")
+                    evidence["confirmed_without_video"] = True
                 if data.get("annotation") is not None:
                     if label == "unknown":
                         raise ValueError("无法判断时请先清除标注")
@@ -269,6 +285,7 @@ class Dashboard(BaseHTTPRequestHandler):
         assets = {
             "/": ("index.html", "text/html"),
             "/app.js": ("app.js", "text/javascript"),
+            "/app.js?v=0.6.0": ("app.js", "text/javascript"),
             "/app.css": ("app.css", "text/css"),
         }
         if self.path not in assets or self.headers.get("Host") != self.server.hostport:

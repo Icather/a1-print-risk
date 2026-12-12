@@ -66,13 +66,16 @@ class Store:
             return old
         return self.objects / digest[:2] / digest
 
-    def put(self, stream, expected_length=None):
+    def put(self, stream, expected_length=None, *, recording=False):
         digest = hashlib.sha256()
         size = 0
         with NamedTemporaryFile(dir=self.objects, delete=False) as handle:
             temp = Path(handle.name)
             try:
                 while data := stream.read(1024 * 1024):
+                    if recording:
+                        from .privacy import guard
+                        guard(self.root)
                     handle.write(data)
                     digest.update(data)
                     size += len(data)
@@ -125,6 +128,11 @@ class Store:
                 raise ValueError("未找到这一次打印记录")
             if origin == "vision" and not video:
                 raise ValueError("视觉判断需要提供运行录像的 SHA-256")
+            if not row["video"] and label != "unknown" and not (
+                origin == "human" and isinstance(evidence, dict)
+                and evidence.get("confirmed_without_video") is True
+            ):
+                raise ValueError("此单没有录像，请亲自核对并确认反馈准确")
             if video and video != row["video"]:
                 raise ValueError("证据与本次运行的录像不匹配")
             self.db.execute(
@@ -146,6 +154,8 @@ class Store:
             WHERE a.parse_error IS NULL AND o.label IN ('visible_failure','visibly_complete')
                 AND r.state IN ('completed','failed','cancelled','aborted')
                 AND (o.video IS NULL OR o.video=r.video)
+                AND (r.video IS NOT NULL OR (o.origin='human' AND
+                     json_type(o.evidence,'$.confirmed_without_video')='true'))
             ORDER BY r.source,r.run
         """, (int(include_vision),))
         for row in rows:
