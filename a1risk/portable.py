@@ -38,12 +38,14 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from . import dashboard
+from . import dashboard, desktop
 from .annotation_ui import Review, overlay
 from .annotations import ISSUES
 from .contributions import FINISHED, MAX_BYTES, canonical, init, validate
 from .desktop_ui import STYLE, Form, artwork, button, card, label, layout
+from .fleet_ui import manage
 from .forecast import forecast
+from .github_ui import GitHubDialog
 from .prediction_ui import Prediction
 from .store import open_store
 
@@ -139,6 +141,8 @@ class Operation(QRunnable):
             with open_store(self.root) as store:
                 if self.action == "forecast":
                     value = forecast(store, self.params["path"])
+                elif self.action == "connect":
+                    value = desktop.start(store.root, **self.params)
                 else:
                     value = dashboard.api(store, self.action, self.params)
             self.result.ready.emit(self.callback, value, "")
@@ -160,7 +164,7 @@ class Window(QMainWindow):
         self.refreshing, self.busy, self.exiting = False, False, False
         self.result = Result(self)
         self.result.ready.connect(self.completed)
-        self.setWindowTitle(NAME + "  ·  便携版")
+        self.setWindowTitle(NAME + "  ·  便携版  ·  " + (desktop.profile_host(root) or "主库"))
         self.setWindowIcon(QIcon(artwork(True)))
         self.setMinimumSize(840, 570)
         bounds = self.screen().availableGeometry()
@@ -182,8 +186,8 @@ class Window(QMainWindow):
         self.review_tab.setChecked(True)
         top.addStretch()
         self.connect_btn = button(top, "连接打印机", self.pair, "link")
-        button(top, "接收库", self.pool)
-        button(top, "同步设置", self.settings)
+        button(top, "多机管理", lambda: manage(self))
+        button(top, "GitHub 贡献", self.github, "primary")
         body = layout(gap=12)
         body.setContentsMargins(24, 15, 24, 10)
         root_box.addLayout(body, 1)
@@ -199,6 +203,8 @@ class Window(QMainWindow):
         body.addLayout(bottom)
         self.status = label(bottom, "正在打开样本库…", "muted", stretch=1)
         self.sync = label(bottom, "", "muted")
+        button(bottom, "接收库", self.pool, "link")
+        button(bottom, "同步设置", self.settings, "link")
         button(bottom, "打开数据目录", self.open_root, "link").setToolTip(str(self.root))
         self.make_tray()
         self.poll = QTimer(self)
@@ -229,7 +235,7 @@ class Window(QMainWindow):
         self.head = label(left, "记录第一盘打印", "hero")
         self.tip = label(
             left,
-            "先打开 Bambu Studio 并连接 A1。验证局域网访问码后，在 Studio 里照常发单，记得开启延时摄影。",
+            "用局域网地址和访问码连接 A1。可从 Studio 自动发现，或手动选择打印机证书。发单时请开启延时摄影。",
             "muted",
             True,
         )
@@ -431,9 +437,9 @@ class Window(QMainWindow):
             self.step.setText("设备采集中" if running else "准备采集")
             self.head.setText("等待第一盘记录" if running else "记录第一盘打印")
             self.tip.setText(
-                "在 Bambu Studio 发单并开启延时摄影。记录会自动出现在这里。"
+                "发单时请开启延时摄影。记录会自动出现在这里。"
                 if running
-                else "先打开 Bambu Studio 并连接 A1。验证局域网访问码后，在 Studio 里照常发单，记得开启延时摄影。"
+                else "用局域网地址和访问码连接 A1。可从 Studio 自动发现，或手动选择打印机证书。发单时请开启延时摄影。"
             )
             self.start.setText("查看采集状态" if running else "连接 A1")
             return
@@ -565,6 +571,9 @@ class Window(QMainWindow):
         super().resizeEvent(event)
         self.scale_photo()
 
+    def github(self):
+        GitHubDialog(self, self.root, self.row["id"] if self.row else None).exec()
+
     def pair(self):
         rec = self.info["recorder"]
         dlg = Form(self, "设备采集" if rec["running"] else "连接局域网 A1")
@@ -581,16 +590,34 @@ class Window(QMainWindow):
                 self.dispatch("stop", {}, self.stopping, "正在通知采集器停止…")
             return
         dlg.note(
-            "先在 Bambu Studio 中连接 A1。验证成功后，访问码只存入本机 Windows 凭据管理器，换电脑需重新输入。"
+            "直连需可信的打印机 CA 证书。可用厂商的 printer.cer，或让套件从 Studio 查找。访问码保存在此电脑的 Windows 凭据管理器。"
         )
         host = dlg.field("打印机局域网 IPv4 地址", rec["host"])
+        host.setReadOnly(bool(desktop.profile_host(self.root) or desktop.state(self.root).get("host")))
         if len(rec["choices"]) > 1:
             dlg.note("Studio 已连接的地址：" + "、".join(rec["choices"]))
         code = dlg.field("8 位局域网访问码（本机已配对可留空）", password=True)
+        cert = dlg.field("打印机 CA 证书（验证后保存在本机）", rec["ca"])
+        cert.setReadOnly(True)
+
+        def choose():
+            path, _ = QFileDialog.getOpenFileName(
+                dlg, "选择打印机证书", "", "CA 证书 (*.cer *.crt *.pem)"
+            )
+            if path:
+                cert.setText(path)
+
+        button(dlg.body, "选择证书文件…", choose, "link")
+        watch = dlg.toggle("同时监听本机 Studio 切片，辅助匹配打印任务", rec.get("watch", True))
         if dlg.confirm("验证并开始采集"):
             self.dispatch(
                 "connect",
-                {"host": host.text().strip(), "code": code.text()},
+                {
+                    "host": host.text().strip(),
+                    "code": code.text(),
+                    "certificate": cert.text(),
+                    "watch": watch.isChecked(),
+                },
                 lambda _: self.refresh(),
                 "正在验证设备与 SD 卡，请稍候…",
             )

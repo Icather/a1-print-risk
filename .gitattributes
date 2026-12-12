@@ -1,1 +1,2 @@
 * text=auto eol=lf
+dataset/contributions/**/*.json -text

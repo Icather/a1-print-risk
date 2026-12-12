@@ -1,0 +1,30 @@
+name: Public dataset
+on:
+  pull_request:
+    paths:
+      - 'dataset/contributions/**'
+permissions:
+  contents: read
+jobs:
+  signed-data:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          persist-credentials: false
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.13'
+      - run: python -m pip install "cryptography>=41"
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.sha }}
+          path: .candidate
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Check the single added blob with the base branch validator
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: python -m a1risk.public_data review "$BASE_SHA" .candidate

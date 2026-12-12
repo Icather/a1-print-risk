@@ -180,7 +180,7 @@ def exclude(store, source, run, value):
         )
 
 
-def prepare(store, include_vision=False, endpoint=None, only=None):
+def prepare(store, include_vision=False, endpoint=None, only=None, *, public=False):
     """Keep revisions stable across retries. Tombstones prevent stale files reviving withdrawals."""
     records = []
     with store.db:
@@ -204,6 +204,8 @@ def prepare(store, include_vision=False, endpoint=None, only=None):
                 payload = None
             if not payload and (not old or not old["rev"]):
                 continue
+            if public and not payload and old["sample"] not in delivered:
+                continue  # No disclosure of IDs from purely private exports.
             encoded = canonical(payload).decode() if payload else None
             sample = row["sample"] or secrets.token_hex(16)
             rev = row["rev"] or 0

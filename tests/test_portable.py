@@ -57,6 +57,50 @@ class PortableTests(unittest.TestCase):
             "fixture", {"id": 2, "status": "completed", "archive_id": 7, "plate_id": 1}
         )
 
+    def test_github_template_login_preview_and_submission(self):
+        from PySide6.QtCore import QThreadPool
+        from PySide6.QtWidgets import QApplication
+
+        from a1risk import github
+        from a1risk.contributions import local_rows
+        from a1risk.dashboard import rid
+        from a1risk.github_ui import GitHubDialog
+
+        def finish():
+            self.assertTrue(QThreadPool.globalInstance().waitForDone(5000))
+            self.app.processEvents()
+            self.assertFalse(dlg.busy)
+
+        with patch.object(QApplication, "clipboard") as clipboard:
+            dlg = GitHubDialog(None, self.root)
+            dlg.copy.click()
+            self.assertIn("模板", clipboard.return_value.setText.call_args.args[0])
+            self.assertFalse(dlg.send.isEnabled())
+            dlg.reject()
+            self.add_run()
+            self.store.observe("fixture", 2, "human", "manual", "visibly_complete", evidence={})
+            key = rid(next(iter(local_rows(self.store))))
+            dlg = GitHubDialog(None, self.root, key)
+            self.assertTrue(dlg.bundle)
+            self.assertFalse(dlg.send.isEnabled())
+            dlg.consent.setChecked(True)
+            dlg.copy.click()
+            self.assertIn(dlg.bundle["signature"], clipboard.return_value.setText.call_args.args[0])
+            with patch.object(github, "account", return_value=("fixture", 1)):
+                dlg.signin.click()
+                finish()
+            self.assertFalse(dlg.send.isEnabled())
+            dlg.consent.setChecked(True)
+            self.assertTrue(dlg.send.isEnabled())
+            with patch.object(github, "publish", return_value=github.WEB + "/pull/2") as send:
+                dlg.send.click()
+                finish()
+                send.assert_called_once()
+                self.assertEqual(send.call_args.args[1], key)
+                self.assertTrue(dlg.link.endswith("/pull/2"))
+            dlg.reject()
+            self.app.processEvents()
+
     def test_executable_relative_root_and_single_instance(self):
         from a1risk.portable import default_root, single_instance
 

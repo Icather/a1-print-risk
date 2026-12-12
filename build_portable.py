@@ -78,6 +78,22 @@ def notices(dest):
     (dest / "组件说明.txt").write_text("\n".join(lines), encoding="utf-8-sig")
 
 
+def bundle_github(folder):
+    name = "gh_2.107.0_windows_amd64.zip"
+    expected = "c3614688f33174151507c695fecdcf6cb66455106a6c6bcd765d6b1ef71c2135"
+    archive = BUILD / name
+    if not archive.exists():
+        with urlopen("https://github.com/cli/cli/releases/download/v2.107.0/" + name, timeout=90) as r:
+            archive.write_bytes(r.read())
+    if hashlib.sha256(archive.read_bytes()).hexdigest() != expected:
+        raise ValueError("GitHub CLI 发行包校验失败")
+    target = folder / "_internal" / "github"
+    target.mkdir()
+    with zipfile.ZipFile(archive) as release:
+        (target / "gh.exe").write_bytes(release.read("bin/gh.exe"))
+        (folder / "第三方许可" / "GitHub CLI 2.107.0.txt").write_bytes(release.read("LICENSE"))
+
+
 def build():
     if sys.platform != "win32" or sys.maxsize <= 2**32:
         raise SystemExit("请使用 Windows x64 Python 环境")
@@ -138,6 +154,7 @@ def build():
         )
         folder = stage / APP
         shutil.copytree(stage / "第三方许可", folder / "第三方许可")
+        bundle_github(folder)
         shutil.copyfile(ROOT / "LICENSE", folder / "LICENSE.txt")
         (folder / "使用说明.txt").write_text(
             (ROOT / "便携版使用说明.txt").read_text(encoding="utf-8"), encoding="utf-8-sig"

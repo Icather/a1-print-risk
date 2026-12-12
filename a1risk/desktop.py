@@ -1,5 +1,6 @@
 """Local Windows pairing, recorder startup and decoding for the desktop client."""
 
+import hashlib
 import io
 import ipaddress
 import json
@@ -11,6 +12,7 @@ import sys
 import tempfile
 import threading
 import time
+from contextlib import contextmanager
 
 from .local_printer import Storage, credentials, telemetry
 from .pair import target
@@ -24,13 +26,84 @@ def state(root):
     return json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
 
 
-def discover(root):
+def address(host):
+    try:
+        ip = ipaddress.IPv4Address(host)
+        if ip.is_private and not (ip.is_loopback or ip.is_link_local or ip.is_reserved or ip.is_unspecified):
+            return str(ip)
+    except ValueError:
+        pass
+    raise ValueError("请输入打印机的局域网 IPv4 地址")
+
+
+def profile_host(root):
+    if root.parent.name == "多机" and root.name.startswith("A1-"):
+        try:
+            return address(root.name[3:])
+        except ValueError:
+            pass
+    return ""
+
+
+def home(root):
+    return root.parent.parent if profile_host(root) else root
+
+
+def profiles(root):
+    base = home(root)
+    yield base
+    for path in sorted((base / "多机").glob("A1-*")):
+        if profile_host(path) and path.is_dir() and path.resolve() == path:
+            yield path
+
+
+def new_profile(root, host):
+    host = address(host)
+    base = home(root)
+    if not state(base).get("host"):
+        raise ValueError("请先在主库连接第一台 A1")
+    if any((state(p).get("host") or profile_host(p)) == host for p in profiles(root)):
+        raise ValueError("这台 A1 已在列表中，请打开对应的窗口")
+    path = base / "多机" / ("A1-" + host)
+    if path.resolve() != path:
+        raise ValueError("多机目录不能使用链接")
+    path.mkdir(parents=True, exist_ok=False)
+    return path
+
+
+@contextmanager
+def pairing_lock(root):
+    # Serialise initial identity checks across independently opened Windows clients.
+    with launch_lock, (home(root) / "设备配对.lock").open("a+b") as lock:
+        if os.name == "nt":
+            import msvcrt
+            lock.seek(0)
+            try:
+                msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1)
+            except OSError as exc:
+                raise ValueError("另一台设备正在配对，请稍后重试") from exc
+        yield
+
+
+def check_identity(root, host, serial):
+    source = "studio-" + hashlib.sha256(serial.encode()).hexdigest()[:12]
+    for p in profiles(root):
+        live = state(p)
+        if p == root:
+            if live.get("source", source) != source:
+                raise ValueError("地址对应的设备已变化，无法写入原有样本库")
+        elif live.get("source") == source or (live.get("host") or profile_host(p)) == host:
+            raise ValueError("这台打印机已绑定其他样本库")
+
+
+def discover(root, *, fleet=False):
     import psutil
 
     live = state(root)
     hosts = set()
     ca = None
-    workers = []
+    workers = set()
+    active_ca = None
     for p in psutil.process_iter(["name", "exe"]):
         try:
             name = (p.info["name"] or "").lower()
@@ -49,45 +122,77 @@ def discover(root):
                 cmd = p.cmdline()
                 if "--live" in cmd and ("a1risk.acceptance" in cmd or "--record" in cmd):
                     data = cmd[cmd.index("--data") + 1] if "--data" in cmd else "运行数据"
-                    if (Path(p.cwd()) / data).resolve() == root.resolve():
-                        workers.append(p.pid)
+                    worker_root = (Path(p.cwd()) / data).resolve()
+                    workers.add(worker_root)
+                    if worker_root == home(root) and "--ca" in cmd:
+                        active_ca = (Path(p.cwd()) / cmd[cmd.index("--ca") + 1]).resolve()
         except (psutil.Error, OSError, ValueError, IndexError):
             continue
     if not ca or not ca.is_file():
         ca = Path(os.getenv("PROGRAMFILES", "")) / "Bambu Studio/resources/cert/printer.cer"
-    host = live.get("host") or (next(iter(hosts)) if len(hosts) == 1 else "")
-    return {
+    if not ca.is_file() and active_ca and active_ca.is_file():
+        ca = active_ca
+    for cached in (root / "打印机证书.cer", home(root) / "打印机证书.cer"):
+        if cached.is_file():
+            ca = cached
+            break
+    host = live.get("host") or profile_host(root) or (next(iter(hosts)) if len(hosts) == 1 else "")
+    result = {
         "host": host,
         "choices": sorted(hosts),
         "ca": str(ca) if ca.is_file() else "",
-        "running": bool(workers),
+        "running": root.resolve() in workers,
+        "watch": live.get("studio_watch", not profile_host(root)),
         "stage": live.get("stage"),
         "error": live.get("last_error"),
         "progress": live.get("report", {}).get("mc_percent"),
     }
+    if fleet:
+        result["fleet"] = []
+        for path in profiles(root):
+            data = state(path)
+            result["fleet"].append((path, data.get("host") or profile_host(path), path in workers,
+                                    data.get("stage"), data.get("report", {}).get("mc_percent"),
+                                    bool(data.get("last_error"))))
+    return result
 
 
-def start(root, host, code):
+def start(root, host, code, *, certificate="", watch=True):
     import win32cred
 
-    with launch_lock:
+    with pairing_lock(root):
         info = discover(root)
         if info["running"]:
             raise ValueError("这个样本库的采集器已经启动")
-        ip = ipaddress.ip_address(host)
-        if ip.version != 4 or not ip.is_private or ip.is_loopback or ip.is_link_local:
-            raise ValueError("请输入打印机的局域网 IPv4 地址")
+        host = address(host)
         live = state(root)
-        if live and live.get("host") != host:
-            raise ValueError("当前库已绑定另一台打印机，请用独立数据目录接入")
-        if not info["ca"]:
-            raise ValueError("请先打开 Bambu Studio，以便找到设备验证证书")
+        if (live.get("host") or profile_host(root) or host) != host:
+            raise ValueError("当前库已绑定另一台打印机，请从多机管理添加")
+        cert = certificate or info["ca"]
+        if not cert:
+            raise ValueError("请选择受信任的打印机 CA 证书，或打开 Bambu Studio 自动查找")
+        from cryptography import x509
+        from cryptography.hazmat.primitives.serialization import Encoding
+
+        raw = Path(cert).read_bytes()
+        try:
+            certs = (x509.load_pem_x509_certificates(raw) if b"-----BEGIN" in raw
+                     else [x509.load_der_x509_certificate(raw)])
+            pem = b"".join(c.public_bytes(Encoding.PEM) for c in certs)
+        except ValueError as exc:
+            raise ValueError("请使用有效的打印机 CA 证书") from exc
         if code and (len(code) != 8 or not code.isascii() or not code.isalnum()):
             raise ValueError("请输入 8 位局域网访问码")
-        try:
-            serial, password, ctx = credentials(host, info["ca"], supplied=code)
-        except Exception as exc:
-            raise ValueError("无法核对 A1 身份或读取已保存的访问码，请检查地址和配对信息") from exc
+        cached = root / "打印机证书.cer"
+        with tempfile.TemporaryDirectory(dir=root) as temp:
+            pending = Path(temp) / "printer.cer"
+            pending.write_bytes(pem)
+            try:
+                serial, password, ctx = credentials(host, pending, supplied=code)
+            except Exception as exc:
+                raise ValueError("无法核对 A1 身份或读取已保存的访问码，请检查证书、地址和配对信息") from exc
+            check_identity(root, host, serial)
+            pending.replace(cached)
         with Storage(host, password, ctx) as ftp:
             ftp.timelapses()
         q = queue.Queue()
@@ -128,18 +233,19 @@ def start(root, host, code):
             cmd += ["-m", "a1risk.acceptance"]
         cmd += [
             "--live",
-            "--studio-watch",
+            *(["--studio-watch"] if watch else []),
             "--data",
             str(root.resolve()),
             "--host",
             host,
             "--ca",
-            info["ca"],
+            str(cached),
             "--metadata",
             folder,
         ]
         with (root / "采集服务.log").open("ab") as log:
-            child = subprocess.Popen(cmd, stdout=log, stderr=log, creationflags=subprocess.CREATE_NO_WINDOW)
+            child = subprocess.Popen(cmd, stdout=log, stderr=log, creationflags=subprocess.CREATE_NO_WINDOW,
+                                     env=dict(os.environ, PYINSTALLER_RESET_ENVIRONMENT="1"))
         try:
             child.wait(timeout=1)
         except subprocess.TimeoutExpired:

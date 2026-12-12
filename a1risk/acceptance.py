@@ -52,7 +52,7 @@ def match_package(store, ftp, state, folder):
     since = datetime.fromisoformat(state["ready_at"]).timestamp() if state.get("ready_at") else float("inf")
     rows = store.db.execute("""SELECT DISTINCT s.package,p.plate,p.toolpath FROM studio_packages s
         JOIN plates p ON p.package=s.package WHERE folder=? OR (s.captured>=? AND s.modified>=?)""",
-        (folder,since,since * 1e9)).fetchall()
+        (folder,since,since * 1e9)).fetchall() if folder is not None else []
     if not rows and not state.get("allow_device_file"):
         return
     report = state["report"]
@@ -147,6 +147,7 @@ def close_live_run(root, state, reason=None):
         state["reason"] = reason
     save(root / f"实打_{state['run']}.json",state)
     return {"stage":"pairing","created":now(),"report":dict(state["report"]),
+            "studio_watch":state.get("studio_watch",True),
             "source":state["source"],"folder":state["folder"],"host":state["host"],"allow_device_file":True}
 
 
@@ -156,8 +157,10 @@ def monitor(args):
         path = store.root / ("连续采集.json" if args.live else "首单验收.json")
         s = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {
             "stage":"pairing", "created":now(), "report":{}, "folder":folder,"host":args.host}
-        if args.live and args.studio_watch and s["host"] == args.host and not Path(s["folder"]).is_dir():
+        if args.live and s["host"] == args.host and (not args.studio_watch or not Path(s["folder"]).is_dir()):
             s["folder"] = folder
+        if args.live:
+            s["studio_watch"] = args.studio_watch
         if s["folder"] != folder or s["host"] != args.host:
             raise ValueError("验收记录属于另一任务，请使用独立的数据目录")
         if args.live and s["stage"] in ("ready","pairing"):
@@ -258,7 +261,7 @@ def monitor(args):
                         elif s["stage"] in ("printing","collecting") and (not s.get("package") or s["stage"]=="collecting"):
                             with Storage(args.host,code,ctx) as ftp:
                                 if not s.get("package") and (not args.live or s.get("confirmed_file")):
-                                    match_package(store,ftp,s,folder)
+                                    match_package(store,ftp,s,folder if not args.live or args.studio_watch else None)
                                     record(store,s)
                                 if s["stage"]=="collecting" and not s.get("video"):
                                     match_video(store,ftp,s)
