@@ -4,16 +4,20 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "a1-print-risk"
-version = "0.1.0"
+version = "0.2.0"
 description = "Pre-print feature extraction and run-level evidence for the Bambu Lab A1"
 requires-python = ">=3.11"
 dependencies = []
 
 [project.optional-dependencies]
 windows-recorder = ["paho-mqtt>=2.1,<3", "pywin32>=306; sys_platform == 'win32'"]
+contribute = ["cryptography>=41", "av>=13", "pillow>=10", "psutil>=6", "paho-mqtt>=2.1,<3", "pywin32>=306; sys_platform == 'win32'"]
 
 [project.scripts]
 a1risk = "a1risk.__main__:main"
 
 [tool.setuptools]
 packages = ["a1risk"]
+
+[tool.setuptools.package-data]
+a1risk = ["web/*"]

@@ -31,18 +31,20 @@ def capture(store, root, path, stat):
 
 
 def run(store, root):
-    store.db.execute("""CREATE TABLE IF NOT EXISTS studio_packages(
-        file TEXT, modified INTEGER, size INTEGER, package TEXT, folder TEXT, captured REAL,
-        PRIMARY KEY(file,modified,size))""")
     seen = {}
     # Studio creates a sibling job directory when a new instance opens a part.
-    spool = next((p for p in root.parents if p.name == "bamboo_model"), None)
+    spool = root if root.name == "bamboo_model" else next((p for p in root.parents if p.name == "bamboo_model"), None)
     cutoff = time.time() - 600
     print("watching", root, flush=True)
     while not (store.root / "停止切片监听").exists():
         dirs = {root}
         if spool:
-            dirs.update(d for d in spool.glob("*/*/Metadata") if d.is_dir() and d.stat().st_mtime >= cutoff)
+            for directory in spool.glob("*/*/Metadata"):
+                try:
+                    if directory.is_dir() and directory.stat().st_mtime >= cutoff:
+                        dirs.add(directory)
+                except OSError:
+                    continue
         for path in (p for d in dirs for p in d.glob("*.3mf")):
             if path.name.endswith("_config.3mf"):
                 continue

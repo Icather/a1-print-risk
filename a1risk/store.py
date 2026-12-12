@@ -34,6 +34,9 @@ CREATE INDEX IF NOT EXISTS observation_run ON observations(source,run,id);
 CREATE UNIQUE INDEX IF NOT EXISTS one_vision_pass ON observations(source,run,method,video)
     WHERE origin='vision';
 CREATE TABLE IF NOT EXISTS sources (name TEXT PRIMARY KEY, server TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS studio_packages(
+    file TEXT, modified INTEGER, size INTEGER, package TEXT, folder TEXT, captured REAL,
+    PRIMARY KEY(file,modified,size));
 """
 LABELS = ("visible_failure", "visibly_complete", "unknown")
 
@@ -141,6 +144,7 @@ class Store:
                     (? AND video=r.video AND substr(method,-length(r.state)-1)='/' || lower(r.state)))
                 ORDER BY (origin='human') DESC,id DESC LIMIT 1)
             WHERE a.parse_error IS NULL AND o.label IN ('visible_failure','visibly_complete')
+                AND r.state IN ('completed','failed','cancelled','aborted')
                 AND (o.video IS NULL OR o.video=r.video)
             ORDER BY r.source,r.run
         """, (int(include_vision),))

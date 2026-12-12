@@ -15,3 +15,9 @@ build/
 *.jsonl
 .env
 .env.*
+*.a1data
+*.spec
+*.sqlite3-*
+*.db
+*.log
+打开本机贡献中心.lnk

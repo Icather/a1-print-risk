@@ -60,7 +60,7 @@ def match_package(store, ftp, state, folder):
     inventory = packages(ftp)
     named = [p for p in inventory if stem(p) in names]
     fresh = [p for p, size in inventory.items() if state["before_packages"].get(p) != size]
-    candidates = named or (fresh if len(fresh) == 1 else [])
+    candidates = named or (fresh if len(fresh) == 1 and not state.get("allow_device_file") else [])
     matched = set()
     for path in candidates:
         if inventory[path] <= 0:
@@ -97,6 +97,17 @@ def match_package(store, ftp, state, folder):
 
 
 def video_duration(path):
+    try:
+        import av
+    except ImportError:
+        av = None
+    if av is not None:
+        with av.open(str(path)) as container:
+            if not container.streams.video or not container.duration or container.duration <= 0:
+                raise ValueError("录像缺少视频流或时长")
+            if next(container.decode(video=0),None) is None:
+                raise ValueError("录像无法解码")
+            return container.duration / av.time_base
     proc = subprocess.run(["ffprobe","-v","error","-select_streams","v:0","-show_entries",
                            "stream=width:format=duration","-of","json",str(path)],
                           capture_output=True,timeout=60,check=True)
@@ -129,6 +140,16 @@ def record(store, s):
         "started_at":s["started"], "completed_at":s.get("ended")})
 
 
+def close_live_run(root, state, reason=None):
+    """Keep incomplete evidence with its original attempt and arm for the next one."""
+    state["stage"] = "incomplete" if reason else "accepted"
+    if reason:
+        state["reason"] = reason
+    save(root / f"实打_{state['run']}.json",state)
+    return {"stage":"pairing","created":now(),"report":dict(state["report"]),
+            "source":state["source"],"folder":state["folder"],"host":state["host"],"allow_device_file":True}
+
+
 def monitor(args):
     folder = str(args.metadata.resolve())
     with open_store(args.data) as store:
@@ -137,6 +158,8 @@ def monitor(args):
             "stage":"pairing", "created":now(), "report":{}, "folder":folder,"host":args.host}
         if s["folder"] != folder or s["host"] != args.host:
             raise ValueError("验收记录属于另一任务，请使用独立的数据目录")
+        if args.live and s["stage"] in ("ready","pairing"):
+            s.update(stage="pairing",report={})
         save(path,s)
         import pywintypes
         while True:
@@ -151,26 +174,59 @@ def monitor(args):
         if s.get("source",source) != source:
             raise ValueError("已配对设备发生变化")
         s["source"] = source
+        if args.live:
+            s["allow_device_file"] = True
         q = queue.Queue()
         client = telemetry(args.host,serial,code,ctx,q)
         connected_since = time.monotonic()
         due = persist = 0
         try:
             while s["stage"] not in ("accepted","ambiguous"):
+                if args.live and (store.root/"停止设备采集").exists():
+                    save(path,s)
+                    return
                 try:
                     event = q.get(timeout=1)
                 except queue.Empty:
                     event = {}
                 if "connection" in event:
                     raise PermissionError("状态订阅失败，检查访问码和打印机的局域网权限")
+                prior = dict(s["report"])
                 s["report"].update(event)
                 machine = s["report"].get("gcode_state")
+                if args.live and s["stage"]=="collecting":
+                    elapsed = time.time() - datetime.fromisoformat(s["ended"]).timestamp()
+                    if machine in ACTIVE or elapsed >= 600:
+                        incoming = s["report"]
+                        s["report"] = prior
+                        s = close_live_run(store.root,s,"下一单已开打或归档等待超时，缺失附件待核对")
+                        s["report"] = incoming
+                        due = 0
+                if args.live and s["stage"]=="printing" and machine in ACTIVE and prior.get("gcode_file") and (
+                        event.get("gcode_file") and event["gcode_file"] != prior["gcode_file"]
+                        and s.get("confirmed_file") and prior["gcode_state"]=="RUNNING"):
+                    incoming = s["report"]
+                    s["report"] = prior
+                    s["outcome"] = "interrupted"
+                    record(store,s)
+                    s = close_live_run(store.root,s,"断线期间任务切换，上一单终态未知")
+                    s["report"] = incoming
+                    due = 0
                 if s["stage"] == "ready" and machine in ACTIVE:
+                    # Do not associate a previous job name from a partial status update.
+                    if args.live:
+                        for field in ("gcode_file","subtask_name"):
+                            if field not in event:
+                                s["report"].pop(field,None)
                     s.update(stage="printing",run=time.time_ns()//1000000,started=now())
                     record(store,s)
                     due = 0
-                if s["stage"] == "printing" and machine in TERMINAL:
-                    s.update(stage="collecting",ended=now(),outcome=TERMINAL[machine])
+                if s["stage"] == "printing" and machine == "RUNNING" and s["report"].get("gcode_file"):
+                    s["confirmed_file"] = s["report"]["gcode_file"]
+                if s["stage"] == "printing" and (machine in TERMINAL or (args.live and machine=="IDLE")):
+                    if s.get("confirmed_file") and not s["report"].get("gcode_file"):
+                        s["report"]["gcode_file"] = s["confirmed_file"]
+                    s.update(stage="collecting",ended=now(),outcome=TERMINAL.get(machine,"interrupted"))
                     record(store,s)
                     due = 0
                 if s["stage"] == "collecting" and machine in ACTIVE:
@@ -197,7 +253,7 @@ def monitor(args):
                             raise TimeoutError("已订阅但尚未读到打印机状态，请检查局域网访问权限")
                         elif s["stage"] in ("printing","collecting") and (not s.get("package") or s["stage"]=="collecting"):
                             with Storage(args.host,code,ctx) as ftp:
-                                if not s.get("package"):
+                                if not s.get("package") and (not args.live or s.get("confirmed_file")):
                                     match_package(store,ftp,s,folder)
                                     record(store,s)
                                 if s["stage"]=="collecting" and not s.get("video"):
@@ -205,9 +261,7 @@ def monitor(args):
                             if s.get("video") and s.get("package"):
                                 s["stage"]="accepted"
                                 if args.live:
-                                    save(store.root / f"实打_{s['run']}.json",s)
-                                    s = {"stage":"pairing","created":now(),"report":dict(s["report"]),
-                                         "source":source,"folder":folder,"host":args.host,"allow_device_file":True}
+                                    s = close_live_run(store.root,s)
                                     due = 0
                         s.pop("last_error",None)
                     except (OSError, ftplib.Error, ValueError, subprocess.SubprocessError) as exc:
@@ -222,15 +276,36 @@ def monitor(args):
             client.loop_stop()
 
 
-if __name__ == "__main__":
+def main():
     parser=argparse.ArgumentParser()
     parser.add_argument("--host",required=True)
     parser.add_argument("--ca",required=True,type=Path)
     parser.add_argument("--metadata",required=True,type=Path)
     parser.add_argument("--data",default="运行数据")
     parser.add_argument("--live",action="store_true",help="接手正在进行的打印，归档后继续采集")
+    parser.add_argument("--studio-watch", action="store_true", help="同时监听 Studio 本机切片")
     args = parser.parse_args()
+    if args.live and os.name=="nt":
+        import msvcrt
+        root = Path(args.data)
+        root.mkdir(parents=True,exist_ok=True)
+        lock = (root/"设备采集.lock").open("a+b")
+        lock.seek(0)
+        try:
+            msvcrt.locking(lock.fileno(),msvcrt.LK_NBLCK,1)
+        except OSError:
+            parser.error("此样本库已有采集服务")
+        (root/"停止设备采集").unlink(missing_ok=True)
+    if args.live and args.studio_watch:
+        import threading
+        from .studio_capture import run
+        def watch():
+            with open_store(args.data) as store:
+                run(store,args.metadata.resolve())
+        threading.Thread(target=watch,daemon=True).start()
     while True:
+        if args.live and (Path(args.data)/"停止设备采集").exists():
+            break
         try:
             monitor(args)
             break
@@ -250,3 +325,7 @@ if __name__ == "__main__":
                     time.sleep(3)
             else:
                 time.sleep(30)
+
+
+if __name__ == "__main__":
+    main()

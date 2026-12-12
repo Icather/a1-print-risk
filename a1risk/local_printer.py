@@ -22,7 +22,7 @@ class PrinterTLS(ssl.SSLContext):
     sslsocket_class = PrinterSocket
 
 
-def credentials(host, ca):
+def credentials(host, ca, supplied=None):
     import win32cred
     discovery = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
     discovery.check_hostname = False
@@ -31,8 +31,10 @@ def credentials(host, ca):
         serial = next(v for group in tls.getpeercert()["subject"] for k,v in group if k=="commonName")
     if not (serial.startswith("039") and len(serial)==15):
         raise ValueError("配对地址的证书未标识为受支持的 A1")
-    record = win32cred.CredRead(target(host), win32cred.CRED_TYPE_GENERIC)
-    code = record["CredentialBlob"].decode("utf-16-le")
+    code = supplied
+    if not code:
+        record = win32cred.CredRead(target(host), win32cred.CRED_TYPE_GENERIC)
+        code = record["CredentialBlob"].decode("utf-16-le")
     ctx = PrinterTLS(ssl.PROTOCOL_TLS_CLIENT)
     ctx.serial = serial
     ctx.check_hostname = False  # Identified by certified serial, not by its DHCP address.

@@ -56,6 +56,14 @@ def media_command(command):
 
 
 def sample_frames(path):
+    try:
+        import av
+    except ImportError:
+        av = None
+    if av is not None:
+        from .desktop import sample_video
+        yield from sample_video(path)
+        return
     duration = float(media_command(["ffprobe", "-v", "error", "-show_entries", "format=duration",
                                    "-of", "csv=p=0", str(path)]))
     if not math.isfinite(duration) or duration <= 0:

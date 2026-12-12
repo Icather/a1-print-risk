@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>A1 · 打印记录与贡献</title>
+<link rel="stylesheet" href="/app.css"><script defer src="/app.js"></script>
+</head>
+<body>
+<header><div class="bar">
+<div class="brand"><b>A1</b>打印记录</div>
+<button id="pair" class="plain">连接打印机</button>
+<div class="spacer"></div>
+<button id="settings">同步设置</button><button id="import">导入贡献包</button><button id="pool">接收库</button>
+<input id="file" hidden type="file" accept=".a1data">
+</div></header>
+<main>
+<div class="intro"><div><h1>实打复核</h1><p id="desc">正在加载本地样本…</p></div>
+<button class="primary" id="share">预览贡献</button></div>
+<div id="warning" hidden></div>
+<div class="workspace">
+<aside>
+<nav><button data-filter="all" class="on">全部</button><button data-filter="pending">待复核</button><button data-filter="ready">可贡献</button></nav>
+<div id="jobs"></div>
+</aside>
+<section id="detail">
+<div class="heading"><div><h2 id="title"></h2><p id="sub"></p></div><button id="exclude"></button></div>
+<div id="stage"><img id="photo" alt="选中打印任务的延时摄影画面" hidden><span id="empty">正在读取录像…</span></div>
+<div id="thumbs"></div>
+<div class="labelrow"><strong>这次打印的外观怎么样？</strong><span id="current"></span></div>
+<div class="choices"><button data-label="visibly_complete">外观完成</button><button data-label="visible_failure">炸单</button><button data-label="unknown">无法判断</button></div>
+<div id="causes" hidden><p>选择主要原因</p><div id="reasons"></div></div>
+</section>
+<div class="empty" id="none" hidden><h2>这里还没有打印记录</h2><p>连接 A1 后照常从 Studio 发单，开启延时摄影即可在这里查看画面。</p><button id="start" class="primary">连接 A1</button></div>
+</div>
+<footer><span>切片和录像保存在本机。贡献包仅包含筛选后的参数、标签和去重标识。</span><span id="receiver"></span></footer>
+</main>
+<dialog id="dialog"><form id="modal"><div class="heading"><h2 id="modalTitle"></h2><button id="close" type="button" aria-label="关闭">×</button></div><div id="body"></div><div id="actions"></div></form></dialog>
+<div id="toast" role="status" hidden></div>
+</body></html>

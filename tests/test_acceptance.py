@@ -3,7 +3,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from a1risk.acceptance import match_package, match_video
+from a1risk.acceptance import match_package, match_video, close_live_run
 from a1risk.studio_capture import capture
 from a1risk.store import open_store
 from test_pipeline import sliced
@@ -26,8 +26,6 @@ class FirstPrintTests(unittest.TestCase):
     def test_sent_plate_requires_same_toolpath_as_printer(self):
         with tempfile.TemporaryDirectory() as tmp, open_store(tmp) as store:
             root = Path(tmp)
-            store.db.execute("""CREATE TABLE studio_packages(file,modified,size,package,folder,captured,
-                                                               PRIMARY KEY(file,modified,size))""")
             path = root / ".123.0.3mf"
             path.write_bytes(sliced((4,)))
             capture(store,root,path,path.stat())
@@ -46,3 +44,13 @@ class FirstPrintTests(unittest.TestCase):
         for _ in range(2):
             match_video(None,MultipleVideos(),state)
         self.assertNotIn("video",state)
+
+    def test_missing_recording_leaves_a_record_and_arms_for_next_print(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            state = {"source":"lab","run":9,"folder":"example","host":"host",
+                     "report":{"gcode_state":"FINISH"},"package":"first"}
+            fresh = close_live_run(Path(tmp),state,"video missing")
+            self.assertTrue((Path(tmp)/"实打_9.json").exists())
+            self.assertEqual(fresh["stage"],"pairing")
+            self.assertNotIn("package",fresh)
+            self.assertNotIn("run",fresh)

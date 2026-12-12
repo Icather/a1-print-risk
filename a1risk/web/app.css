@@ -1,0 +1,32 @@
+*{box-sizing:border-box}body{margin:0;background:#f3f5f5;color:#192d31;font:14px/1.5 "Microsoft YaHei UI","PingFang SC",sans-serif}
+header{background:#fff;border-bottom:1px solid #dae1e1}
+.bar,main{max-width:1220px;margin:auto;padding:0 32px}
+.bar,.brand,.intro,.heading,nav,.labelrow,.choices,footer,#actions,#reasons{display:flex;align-items:center;gap:10px}
+.bar{height:72px}.brand{font-size:17px;font-weight:700;margin-right:16px}.brand b{background:#006654;color:white;border-radius:9px;font:700 17px/36px Arial;text-align:center;width:36px}
+.spacer{flex:1}button,input,select{font:inherit;color:inherit}button{background:white;border:1px solid #d4dedd;border-radius:8px;padding:9px 15px;cursor:pointer;font-weight:550;transition:background .15s}
+button:hover{background:#eff6f4;border-color:#88b9ad}button:disabled{cursor:default;opacity:.5}
+.plain{border-color:transparent;color:#146654;font-weight:500}.primary{background:#086952;color:#fff;padding:11px 22px;border-color:#086952}.primary:hover{background:#055742}
+.intro,.heading,.labelrow,footer{justify-content:space-between}.intro{margin:32px 0 22px}h1,h2,p{margin:0}h1{font-size:28px;letter-spacing:1px}h2{font-size:19px}p,footer{color:#627276;font-size:13px;margin-top:5px}
+.workspace{display:grid;grid-template-columns:310px 1fr;gap:20px;align-items:start}
+aside,section,.empty{background:white;border:1px solid #dde5e3;border-radius:15px;overflow:hidden}
+nav{padding:14px;gap:4px;border-bottom:1px solid #edf0ef}nav button{flex:1;font-size:13px;border:0;padding:7px 0;color:#617374}
+nav .on,.choices .on{color:#00634f;background:#e1f3ed}
+#jobs{max-height:620px;overflow:auto}.job{display:block;border:none;border-bottom:1px solid #edf0ef;width:100%;padding:18px;text-align:left;border-radius:0;font-weight:400}
+.job.on{box-shadow:inset 4px 0 #08785d;background:#f0f8f5}.job strong{font-size:15px}.tag{float:right;color:#926325;font-size:12px;background:#fff3db;padding:2px 7px;border-radius:5px}.good{color:#05634d;background:#dcf3e9}
+section{padding:22px}.empty{padding:80px 26px;text-align:center}.empty button{margin-top:20px}
+#stage{margin:18px 0 10px;display:grid;place-items:center;background:#12201f;border-radius:10px;overflow:hidden;aspect-ratio:2.2;color:#e4eceb}
+#photo{width:100%;height:100%;object-fit:contain;min-height:0}#thumbs{display:flex;gap:9px;margin-bottom:22px}
+#thumbs button{padding:2px;border:2px solid transparent;flex:1;min-width:0;border-radius:8px}#thumbs img{display:block;width:100%;border-radius:4px}#thumbs .on{border-color:#08745d}
+.labelrow{margin:12px 0;font-size:15px}#current{color:#667576;font-size:13px}.choices button{flex:1;padding:12px}
+.choices button:first-child{color:#007457}.choices button:nth-child(2){color:#a63724}.choices button.on{border-color:currentColor}.choices button:nth-child(2).on{background:#fff1e9}
+#reasons{flex-wrap:wrap;margin-top:8px}#causes{margin-top:15px}
+footer{margin:18px 0 30px;font-size:12px}
+dialog{border:none;border-radius:15px;padding:24px;width:min(530px,94vw);color:inherit;max-height:88vh}dialog::backdrop{background:#0a242960}
+#close{padding:0 8px;font-size:22px;border-color:transparent}#actions{justify-content:flex-end;margin-top:20px;flex-wrap:wrap}
+#body{margin:15px 0}label{display:block;margin:12px 0}input:not([type=checkbox]){display:block;background:#f8faf9;border:1px solid #cddad7;padding:10px;border-radius:7px;width:100%;margin-top:5px}
+#toast,#warning{color:#71420e;background:#fff3da;border-radius:8px;padding:12px;margin-bottom:15px}
+#toast{position:fixed;bottom:20px;left:50%;transform:translateX(-50%);background:#173b36;color:#fff;max-width:90vw;box-shadow:0 4px 10px #12201f30;z-index:10}
+pre{white-space:pre-wrap;overflow-wrap:anywhere;background:#f3f6f5;max-height:30vh;overflow:auto;font-size:12px;padding:12px;border-radius:8px}
+[hidden]{display:none!important}
+@media(max-width:520px){.bar .brand{width:100%}.bar{justify-content:space-between}.intro #desc{font-size:12px}.bar button{padding:6px 3px}#pair{max-width:140px}}
+@media(max-width:800px){.workspace{grid-template-columns:1fr}.bar,main{padding:0 14px}.bar{height:auto;min-height:65px;flex-wrap:wrap;gap:4px;padding-block:9px}.brand{margin:0}.bar button{font-size:12px;padding:7px}.intro{margin:16px 0}.spacer{display:none}#jobs{max-height:175px}.job{padding:10px 14px}section{padding:14px}footer,.heading,.labelrow{flex-wrap:wrap}.choices button{padding:10px 4px}#stage{aspect-ratio:1.78}.primary{white-space:nowrap}h1{font-size:22px}}

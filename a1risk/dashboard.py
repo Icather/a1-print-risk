@@ -1,0 +1,343 @@
+"""Loopback-only contribution console. The local session token never goes to the receiver."""
+
+import argparse
+import base64
+import hashlib
+import json
+import os
+import secrets
+import sys
+import threading
+import time
+import webbrowser
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+from . import desktop
+from .contributions import (
+    FINISHED,
+    MAX_BYTES,
+    REASONS,
+    author,
+    candidate,
+    canonical,
+    exclude,
+    init,
+    local_rows,
+    prepare,
+    receive,
+    received_rows,
+    utc,
+)
+from .receiver import deliver, endpoint, export_received
+from .baseline import evaluate, reference_groups
+from .store import LABELS, open_store
+from .vision import Ollama, analyze
+
+WEB = Path(__file__).parent / "web"
+delivery_lock = threading.RLock()
+
+
+def settings(store):
+    return dict(store.db.execute("SELECT name,value FROM preferences"))
+
+
+def configure(store, **values):
+    with store.db:
+        store.db.executemany("INSERT OR REPLACE INTO preferences VALUES(?,?)", values.items())
+
+
+def rid(row):
+    return hashlib.sha256(canonical([row["source"], row["run"]])).hexdigest()[:24]
+
+
+def public_row(row):
+    payload, status = candidate(row)
+    raw = json.loads(row["features"] or "{}")
+    evidence = json.loads(row["evidence"] or "null")
+    reason = evidence.get("reason") if isinstance(evidence, dict) else None
+    return {
+        "id": rid(row),
+        "day": row["ended"] or row["started"],
+        "plate": row["plate"],
+        "state": row["state"],
+        "layers": raw.get("layer_count"),
+        "grams": raw.get("estimated_grams"),
+        "duration": raw.get("estimated_seconds"),
+        "material": raw.get("plate_filaments") or raw.get("filament_type"),
+        "video": bool(row["video"]),
+        "status": status,
+        "label": row["label"],
+        "origin": row["origin"],
+        "reason": reason if reason in REASONS else None,
+        "excluded": bool(row["excluded"]),
+        "usable": bool(payload),
+        "rev": row["rev"] or 0,
+        "observation": row["observation"],
+        "version": hashlib.sha256(
+            canonical([row["toolpath"], row["video"], row["observation"]])
+        ).hexdigest(),
+    }
+
+
+def submit(store, url, bundle):
+    receipt = deliver(store, url, bundle)
+    configure(store, last_sync=utc(), sync_error="")
+    return receipt
+
+
+def automatic(root):
+    while True:
+        time.sleep(60)
+        try:
+            with delivery_lock, open_store(root) as store:
+                prefs = settings(store)
+                url = prefs.get("auto")
+                if url:
+                    batch = prepare(store, prefs.get("vision") == "yes", url)
+                    if batch:
+                        submit(store, url, batch)
+        except Exception as exc:
+            with open_store(root) as store:
+                configure(store, sync_error=f"上次同步失败，稍后自动重试。{type(exc).__name__}")
+
+
+def automatic_vision(root):
+    while True:
+        time.sleep(60)
+        try:
+            with open_store(root) as store:
+                model = settings(store).get("model")
+                if not model:
+                    continue
+                detector = Ollama(model)
+                sources = store.db.execute(
+                    "SELECT DISTINCT source FROM runs WHERE video IS NOT NULL"
+                ).fetchall()
+                errors = 0
+                for (source,) in sources:
+                    errors += analyze(store, source, detector)["vision_errors"]
+                configure(store, vision_error=f"{errors} 条录像分析失败" if errors else "")
+        except Exception as exc:
+            with open_store(root) as store:
+                configure(store, vision_error=f"本机视觉分析暂不可用。{type(exc).__name__}")
+
+
+def api(store, action, data):
+    if action == "summary":
+        prefs = settings(store)
+        info = desktop.discover(store.root)
+        return {
+            "records": [public_row(r) for r in local_rows(store)],
+            "recorder": info,
+            "key": author(store),
+            "auto": prefs.get("auto", ""),
+            "vision": prefs.get("vision") == "yes",
+            "last_sync": prefs.get("last_sync"),
+            "error": prefs.get("sync_error") or prefs.get("vision_error"),
+            "model": prefs.get("model", ""),
+            "received": sum(1 for _ in received_rows(store)),
+        }
+    if action == "connect":
+        return desktop.start(store.root, data["host"], data.get("code", ""))
+    if action == "stop":
+        (store.root / "停止设备采集").touch()
+        return {"stopping": True}
+    if action == "import":
+        return receive(store, data["bundle"], trusted_file=True)
+    if action == "pool":
+        rows = list(received_rows(store))
+        active = store.db.execute("SELECT COUNT(*) FROM inbox WHERE payload IS NOT NULL").fetchone()[0]
+        reviewed = store.db.execute("""SELECT COUNT(*) FROM inbox WHERE payload IS NOT NULL
+            AND json_extract(payload,'$.origin')='human'""").fetchone()[0]
+        return {
+            "active": active,
+            "reviewed": len(rows),
+            "failures": sum(r["target"] for r in rows),
+            "held": reviewed - len(rows),
+            "vision": active - reviewed,
+            "metrics": evaluate(reference_groups(rows)),
+        }
+    if action == "export-pool":
+        return export_received(store, data.get("vision") is True)
+    if action == "auto":
+        model = data.get("model", "").strip()
+        if model and model != settings(store).get("model"):
+            if "cloud" in model.lower():
+                raise ValueError("请选择本地视觉模型")
+            Ollama(model)
+        with delivery_lock:
+            url = endpoint(data["url"]) if data.get("enabled") is True else ""
+            configure(
+                store,
+                auto=url,
+                model=model,
+                vision="yes" if data.get("vision") is True else "no",
+                sync_error="",
+                vision_error="",
+            )
+            return {"auto": url}
+    if action in ("preview", "send", "download"):
+        with delivery_lock:
+            url = endpoint(data["url"]) if data.get("url") else None
+            only = None
+            if data.get("ids") is not None:
+                ids = set(data["ids"])
+                only = {(r["source"], r["run"]) for r in local_rows(store) if rid(r) in ids}
+            bundle = prepare(store, data.get("vision") is True, url, only)
+            if action == "preview":
+                return {"bundle": bundle}
+            if not bundle or not secrets.compare_digest(bundle["signature"], data.get("signature", "")):
+                raise ValueError("样本已变更，请重新预览并确认")
+            if action == "download":
+                return {"bundle": bundle}
+            if not url:
+                raise ValueError("请指定接收端")
+            return submit(store, url, bundle)
+    if action in ("frames", "review", "exclude"):
+        row = next((r for r in local_rows(store) if rid(r) == data.get("id")), None)
+        if row is None:
+            raise ValueError("记录已变化，请刷新列表")
+        if action == "frames":
+            if not row["video"]:
+                return {"frames": []}
+            path = store.object_path(row["video"])
+            return {
+                "frames": [
+                    base64.b64encode(jpeg).decode("ascii") for _, jpeg in desktop.sample_video(path) if jpeg
+                ]
+            }
+        with delivery_lock:
+            if data.get("version") != public_row(row)["version"]:
+                raise ValueError("该记录已更新，请刷新后重试")
+            if action == "exclude":
+                exclude(store, row["source"], row["run"], data["value"] is True)
+            else:
+                if row["state"] not in FINISHED:
+                    raise ValueError("打印终态尚未确认")
+                label = data["label"]
+                reason = data.get("reason")
+                if label not in LABELS or (
+                    reason and (reason not in REASONS or label != "visible_failure")
+                ):
+                    raise ValueError("判定结果或原因无效")
+                store.observe(
+                    row["source"], row["run"], "human", "review-v1", label, row["video"], {"reason": reason}
+                )
+            return {"saved": True}
+    raise ValueError("未知操作")
+
+
+class Dashboard(BaseHTTPRequestHandler):
+    def log_message(self, *args):
+        pass
+
+    def reply(self, content, mime="application/json", status=200):
+        self.send_response(status)
+        self.send_header("Content-Type", mime + "; charset=utf-8")
+        self.send_header("Cache-Control", "no-store")
+        self.send_header(
+            "Content-Security-Policy",
+            "default-src 'self'; img-src 'self' data:; frame-ancestors 'none'; base-uri 'none'",
+        )
+        self.send_header("Referrer-Policy", "no-referrer")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("Content-Length", str(len(content)))
+        self.end_headers()
+        self.wfile.write(content)
+
+    def do_GET(self):
+        assets = {
+            "/": ("index.html", "text/html"),
+            "/app.js": ("app.js", "text/javascript"),
+            "/app.css": ("app.css", "text/css"),
+        }
+        if self.path not in assets or self.headers.get("Host") != self.server.hostport:
+            return self.send_error(404)
+        name, mime = assets[self.path]
+        self.reply((WEB / name).read_bytes(), mime)
+
+    def do_POST(self):
+        if (
+            self.headers.get("Host") != self.server.hostport
+            or self.headers.get("Origin") != "http://" + self.server.hostport
+            or self.headers.get_content_type() != "application/json"
+            or not secrets.compare_digest(self.headers.get("Authorization", "").encode(), self.server.auth)
+        ):
+            return self.send_error(403)
+        try:
+            length = int(self.headers["Content-Length"])
+            if not 0 < length <= MAX_BYTES + 4096:
+                raise ValueError("请求大小超限")
+            data = json.loads(self.rfile.read(length))
+            if self.path == "/api/quit":
+                threading.Thread(target=self.server.shutdown, daemon=True).start()
+                response = {"stopped": True}
+            else:
+                with open_store(self.server.root) as store:
+                    response = api(store, self.path.removeprefix("/api/"), data)
+            self.reply(canonical(response))
+        except ValueError as exc:
+            self.reply(canonical({"error": str(exc)[:240]}), status=400)
+        except Exception as exc:
+            self.reply(
+                canonical({"error": f"操作失败，请核对连接、数据目录或文件。{type(exc).__name__}"}),
+                status=400,
+            )
+
+
+def serve(root, port=0):
+    with open_store(root) as store:
+        init(store)
+    httpd = ThreadingHTTPServer(("127.0.0.1", port), Dashboard)
+    httpd.root = root
+    httpd.hostport = f"127.0.0.1:{httpd.server_port}"
+    token = secrets.token_hex(32)
+    httpd.auth = ("Bearer " + token).encode()
+    httpd.url = f"http://{httpd.hostport}/#{token}"
+    return httpd
+
+
+def main():
+    app = argparse.ArgumentParser(description="A1 本地贡献中心")
+    default = Path("运行数据")
+    if getattr(sys, "frozen", False):
+        default = Path(os.environ["LOCALAPPDATA"]) / "A1打印风险预测" / "运行数据"
+    app.add_argument("--data", type=Path, default=default)
+    app.add_argument("--port", type=int, default=0)
+    app.add_argument("--no-browser", action="store_true")
+    args = app.parse_args()
+    root = args.data.resolve()
+    root.mkdir(parents=True, exist_ok=True)
+    if os.name == "nt" and not args.no_browser:
+        import msvcrt
+
+        lock = (root / "贡献中心.lock").open("a+b")
+        lock.seek(0)
+        try:
+            msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1)
+        except OSError:
+            (root / "显示贡献中心").touch()
+            return
+    with serve(root, args.port) as server:
+        if args.no_browser:
+            print(server.url, flush=True)
+        else:
+            webbrowser.open(server.url)
+
+            def reopen():
+                signal = root / "显示贡献中心"
+                while True:
+                    time.sleep(1)
+                    if signal.exists():
+                        signal.unlink(missing_ok=True)
+                        webbrowser.open(server.url)
+
+            threading.Thread(target=reopen, daemon=True).start()
+        threading.Thread(target=automatic, args=(root,), daemon=True).start()
+        threading.Thread(target=automatic_vision, args=(root,), daemon=True).start()
+        server.serve_forever()
+
+
+if __name__ == "__main__":
+    main()
