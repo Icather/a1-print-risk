@@ -27,7 +27,8 @@ class PortableTests(unittest.TestCase):
         from a1risk.contributions import init
         from a1risk.store import open_store
 
-        self.root = Path(self.enterContext(tempfile.TemporaryDirectory())) / "运行数据"
+        # Match portable.main() when Windows TEMP uses a short name or a junction.
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve() / "运行数据"
         self.store = self.enterContext(open_store(self.root))
         init(self.store)
         self.enterContext(
