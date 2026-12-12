@@ -15,7 +15,7 @@ ROOT = Path(__file__).resolve().parent
 BUILD = ROOT / "build"
 DIST = ROOT / "dist"
 VERSION = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))["project"]["version"]
-APP = "A1打印贡献中心"
+APP = "a1炸单检测套件"
 FOLDER = f"{APP}_便携版_v{VERSION}"
 NOTICE_HASHES = {
     "LGPL-3.0-only": "da7eabb7bafdf7d3ae5e9f223aa5bdc1eece45ac569dc21b3b037520b4464768",
@@ -40,7 +40,7 @@ def notices(dest):
         shutil.copyfile(path, dest / path.name)
     shutil.copyfile(Path(sys.base_prefix) / "LICENSE.txt", dest / "Python.txt")
     lines = [
-        "A1 打印贡献中心 v" + VERSION,
+        "a1炸单检测套件 v" + VERSION,
         "项目代码采用 MIT。第三方组件遵循其各自许可，相关文本随附于本目录。",
         "Qt、PySide6、Shiboken6 与 FFmpeg 采用独立的动态库，允许按相应许可替换和调试。",
         "Qt 源码 https://download.qt.io/official_releases/qt/",

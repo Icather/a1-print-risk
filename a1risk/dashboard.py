@@ -14,6 +14,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 from . import desktop
+from .annotations import FRAME_PCT, validate_annotation
+from .baseline import evaluate, reference_groups
 from .contributions import (
     FINISHED,
     MAX_BYTES,
@@ -30,7 +32,6 @@ from .contributions import (
     utc,
 )
 from .receiver import deliver, endpoint, export_received
-from .baseline import evaluate, reference_groups
 from .store import LABELS, open_store
 from .vision import Ollama, analyze
 
@@ -56,6 +57,9 @@ def public_row(row):
     raw = json.loads(row["features"] or "{}")
     evidence = json.loads(row["evidence"] or "null")
     reason = evidence.get("reason") if isinstance(evidence, dict) else None
+    current = isinstance(evidence, dict) and (
+        not row["reviewed_video"] or row["reviewed_video"] == row["video"]
+    )
     return {
         "id": rid(row),
         "day": row["ended"] or row["started"],
@@ -70,6 +74,8 @@ def public_row(row):
         "label": row["label"],
         "origin": row["origin"],
         "reason": reason if reason in REASONS else None,
+        "annotation": evidence.get("annotation") if current else None,
+        "share_annotation": bool(current and evidence.get("share_annotation")),
         "excluded": bool(row["excluded"]),
         "usable": bool(payload),
         "rev": row["rev"] or 0,
@@ -202,11 +208,12 @@ def api(store, action, data):
             if not row["video"]:
                 return {"frames": []}
             path = store.object_path(row["video"])
-            return {
-                "frames": [
-                    base64.b64encode(jpeg).decode("ascii") for _, jpeg in desktop.sample_video(path) if jpeg
-                ]
-            }
+            frames = [
+                (pct, base64.b64encode(jpeg).decode("ascii"))
+                for pct, (_, jpeg) in zip(FRAME_PCT, desktop.sample_video(path))
+                if jpeg
+            ]
+            return {"frames": [data for _, data in frames], "positions": [pct for pct, _ in frames]}
         with delivery_lock:
             if data.get("version") != public_row(row)["version"]:
                 raise ValueError("该记录已更新，请刷新后重试")
@@ -221,8 +228,20 @@ def api(store, action, data):
                     reason and (reason not in REASONS or label != "visible_failure")
                 ):
                     raise ValueError("判定结果或原因无效")
+                evidence = {"reason": reason}
+                if data.get("annotation") is not None:
+                    if label == "unknown":
+                        raise ValueError("无法判断时请先清除标注")
+                    note = validate_annotation(
+                        data["annotation"], public_row(row)["layers"], bool(row["video"])
+                    )
+                    evidence["annotation"] = note
+                    evidence["share_annotation"] = data.get("share_annotation") is True
+                    evidence["reason"] = (
+                        (note["issues"] or ["other"])[0] if label == "visible_failure" else None
+                    )
                 store.observe(
-                    row["source"], row["run"], "human", "review-v1", label, row["video"], {"reason": reason}
+                    row["source"], row["run"], "human", "review-v2", label, row["video"], evidence
                 )
             return {"saved": True}
     raise ValueError("未知操作")
@@ -262,7 +281,9 @@ class Dashboard(BaseHTTPRequestHandler):
             self.headers.get("Host") != self.server.hostport
             or self.headers.get("Origin") != "http://" + self.server.hostport
             or self.headers.get_content_type() != "application/json"
-            or not secrets.compare_digest(self.headers.get("Authorization", "").encode(), self.server.auth)
+            or not secrets.compare_digest(
+                self.headers.get("Authorization", "").encode(), self.server.auth
+            )
         ):
             return self.send_error(403)
         try:
@@ -299,7 +320,7 @@ def serve(root, port=0):
 
 
 def main():
-    app = argparse.ArgumentParser(description="A1 本地贡献中心")
+    app = argparse.ArgumentParser(description="a1炸单检测套件")
     default = Path("运行数据")
     if getattr(sys, "frozen", False):
         default = Path(os.environ["LOCALAPPDATA"]) / "A1打印风险预测" / "运行数据"

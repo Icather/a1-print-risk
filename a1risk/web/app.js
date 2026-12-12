@@ -3,7 +3,7 @@ const token = location.hash.slice(1) || sessionStorage.getItem("local");
 if (token) sessionStorage.setItem("local", token);
 history.replaceState(null, "", "/");
 const labels = {visibly_complete:"外观完成",visible_failure:"炸单",unknown:"无法判断"};
-const reasons = {spaghetti:"炒面",detached:"脱板",warp:"翘边",support:"支撑倒塌",extrusion:"挤出异常",other:"其他 / 不确定"};
+const reasons = {spaghetti:"炒面",nozzle_blob:"裹头",detached:"脱板",warp:"翘边",support:"支撑倒塌",overhang:"悬空底面质量差",bridge:"桥接下垂",first_layer:"首层异常",shift:"错层",delamination:"层间开裂",stringing:"拉丝",extrusion:"挤出异常",underextrusion:"欠挤出",clog:"堵头",surface:"表面粗糙",other:"其他或不确定"};
 const stateNames = {completed:"机器已完成",failed:"设备报错",aborted:"已终止",cancelled:"已取消",printing:"打印中",interrupted:"终态缺失"};
 let info, selected, filter = "all", timer, loaded;
 function message(text) {
@@ -16,7 +16,7 @@ function message(text) {
 }
 async function api(name,data={}) {
   const resp = await fetch("/api/"+name,{method:"POST",headers:{"Content-Type":"application/json",Authorization:"Bearer "+token},body:JSON.stringify(data)});
-  if (resp.status===403) throw Error("本地会话已失效，请从贡献中心重新打开页面");
+  if (resp.status===403) throw Error("本地会话已失效，请从套件重新打开页面");
   const result = await resp.json();
   if (!resp.ok) throw Error(result.error || "操作失败");
   return result;
@@ -83,6 +83,12 @@ function render() {
   $("sub").textContent=time(r.day)+" · 盘号 "+(r.plate??"待确认")+" · "+(stateNames[r.state]||r.state);
   $("exclude").textContent=r.excluded?"恢复贡献":"排除此单";
   $("current").textContent=r.label?(r.origin==="human"?"人工 · ":"视觉 · ")+labels[r.label]+(r.reason?" · "+reasons[r.reason]:""):r.status;
+  if(r.annotation){
+    const a=r.annotation;
+    $("current").textContent=[r.label==="visible_failure"?"炸单":"成品有瑕疵",...a.issues.map(k=>reasons[k]),
+      a.layer?"第 "+a.layer+" 层":"",a.regions.length?"有区域标注，桌面版可查看":""
+    ].filter(Boolean).join(" · ");
+  }
   $("causes").hidden=true;
   document.querySelectorAll("[data-label]").forEach(b=>{
     b.classList.toggle("on",r.label===b.dataset.label);
@@ -123,6 +129,7 @@ async function refresh(){
   render();
 }
 async function review(label,reason=null){
+  if(selected.annotation&&!confirm("改判会替换已有的层数和涂绘标注。保留标注请使用桌面版编辑，确认改判？"))return;
   await api("review",{id:selected.id,version:selected.version,label,reason});
   await refresh(); message("已保存复核结果"+(info.auto?"，将在下一轮同步":""));
 }
@@ -157,10 +164,10 @@ function settings(){
   const model=field("本机 Ollama 视觉模型名（留空关闭自动标注）",info.model);
   const auto=field("授权每分钟自动提交已复核样本、更正和撤回",!!info.auto,"checkbox");
   const vision=field("同时分享视觉模型候选标签",info.vision,"checkbox");
-  tag(b,"p","自动同步在贡献中心运行时生效，首次会发送全部符合条件的历史样本。暂停后已送达的数据仍在接收端，排除记录并再次同步可以撤回。");
+  tag(b,"p","自动同步在套件运行时生效，首次会发送全部符合条件的历史样本。暂停后已送达的数据仍在接收端，排除记录并再次同步可以撤回。");
   if(info.last_sync)tag(b,"p","最近收到回执 · "+time(info.last_sync));
-  action("退出贡献中心",async()=>{
-    await api("quit");$("dialog").close();document.body.textContent="本地贡献中心已退出，自动同步已暂停。打印采集独立运行。";
+  action("退出套件",async()=>{
+    await api("quit");$("dialog").close();document.body.textContent="本地套件已退出，自动同步已暂停。打印采集独立运行。";
   },"");
   action("保存设置",async()=>{
     if(auto.checked&&!confirm("确认授权将符合条件的样本持续发送至 "+url.value+" ？"))return;

@@ -6,9 +6,10 @@ import subprocess
 import sys
 from urllib.request import Request, build_opener
 
+from .annotations import FRAME_PCT
 from .bambuddy import NoRedirect, READ_ERRORS
 
-FRACTIONS = (0.12, 0.35, 0.60, 0.82, 0.95)
+FRACTIONS = tuple(pct / 100 for pct in FRAME_PCT)
 STATES = ("spaghetti", "detached", "intact", "unclear")
 PROMPT = (
     "Inspect this FDM printer camera frame. Classify spaghetti only for a visible mass of "

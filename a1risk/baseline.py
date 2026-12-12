@@ -38,12 +38,16 @@ def usable(groups):
             and sum(group["runs"] > group["failures"] for group in groups.values()) >= 2)
 
 
-def neighbors(training, point):
+def nearest_groups(training, point):
     scales = [pstdev(group["point"][i] for group in training.values()) or 1 for i in range(2)]
     def distance(item):
         key, group = item
         return (sum(((x-y)/s)**2 for x, y, s in zip(point, group["point"], scales)), key)
-    closest = sorted(training.items(), key=distance)[:3]
+    return sorted(training.items(), key=distance)[:3]
+
+
+def neighbors(training, point):
+    closest = nearest_groups(training, point)
     return fmean(rate(group) for _, group in closest), len(closest)
 
 

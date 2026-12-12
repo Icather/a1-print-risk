@@ -28,7 +28,6 @@ from PySide6.QtWidgets import (
     QApplication,
     QDialog,
     QFileDialog,
-    QGridLayout,
     QListWidget,
     QMainWindow,
     QMenu,
@@ -40,20 +39,16 @@ from PySide6.QtWidgets import (
 )
 
 from . import dashboard
+from .annotation_ui import Review, overlay
+from .annotations import ISSUES
 from .contributions import FINISHED, MAX_BYTES, canonical, init, validate
 from .desktop_ui import STYLE, Form, artwork, button, card, label, layout
+from .forecast import forecast
+from .prediction_ui import Prediction
 from .store import open_store
 
-NAME = "A1 打印贡献中心"
+NAME = "a1炸单检测套件"
 LABELS = {"visibly_complete": "外观完成", "visible_failure": "炸单", "unknown": "无法判断"}
-REASONS = {
-    "spaghetti": "炒面",
-    "detached": "脱板",
-    "warp": "翘边",
-    "support": "支撑倒塌",
-    "extrusion": "挤出异常",
-    "other": "其他或不确定",
-}
 STATES = {
     "printing": "打印中",
     "completed": "设备已完成",
@@ -142,7 +137,10 @@ class Operation(QRunnable):
     def run(self):
         try:
             with open_store(self.root) as store:
-                value = dashboard.api(store, self.action, self.params)
+                if self.action == "forecast":
+                    value = forecast(store, self.params["path"])
+                else:
+                    value = dashboard.api(store, self.action, self.params)
             self.result.ready.emit(self.callback, value, "")
         except Exception as exc:  # noqa: BLE001 - surface driver failures on the UI thread
             msg = (
@@ -158,6 +156,7 @@ class Window(QMainWindow):
         super().__init__()
         self.root, self.info, self.row = root, None, None
         self.frame_key, self.picture, self.filter = None, None, 0
+        self.frames, self.active_pct = {}, None
         self.refreshing, self.busy, self.exiting = False, False, False
         self.result = Result(self)
         self.result.ready.connect(self.completed)
@@ -176,7 +175,11 @@ class Window(QMainWindow):
             artwork(True).scaled(76, 76, Qt.KeepAspectRatio, Qt.SmoothTransformation)
         )
         label(top, NAME, "brand")
-        label(top, "便携版", "badge")
+        self.review_tab = button(top, "结果标注", lambda: self.switch(False), "tab")
+        self.predict_tab = button(top, "炸单预测", lambda: self.switch(True), "tab")
+        for tab in (self.review_tab, self.predict_tab):
+            tab.setCheckable(True)
+        self.review_tab.setChecked(True)
         top.addStretch()
         self.connect_btn = button(top, "连接打印机", self.pair, "link")
         button(top, "接收库", self.pool)
@@ -190,6 +193,8 @@ class Window(QMainWindow):
         body.addWidget(self.pages, 1)
         self.welcome()
         self.workspace()
+        self.prediction = Prediction(self)
+        self.pages.addWidget(self.prediction)
         bottom = layout(horizontal=True)
         body.addLayout(bottom)
         self.status = label(bottom, "正在打开样本库…", "muted", stretch=1)
@@ -204,6 +209,13 @@ class Window(QMainWindow):
         self.ticker.start(15000)
         base.setEnabled(False)
         self.refresh()
+
+    def switch(self, predicting):
+        self.review_tab.setChecked(not predicting)
+        self.predict_tab.setChecked(predicting)
+        self.pages.setCurrentIndex(2 if predicting else int(bool(self.info["records"])))
+        if predicting:
+            QTimer.singleShot(0, self.prediction.scale_preview)
 
     def welcome(self):
         page = QWidget()
@@ -247,7 +259,7 @@ class Window(QMainWindow):
         main = layout(page, gap=12)
         intro = layout(horizontal=True)
         main.addLayout(intro)
-        label(intro, "实打复核", "title")
+        label(intro, "结果标注", "title")
         self.count = label(intro, "", "muted", stretch=1)
         button(intro, "预览贡献", self.share, "primary")
         row = layout(horizontal=True, gap=14)
@@ -288,7 +300,10 @@ class Window(QMainWindow):
             btn.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
             btn.setToolTip(f"查看第 {i + 1} 帧")
             self.thumbs.append(btn)
-        self.verdict = label(details, "", "accent")
+        notes = layout(horizontal=True)
+        details.addLayout(notes)
+        self.verdict = label(notes, "", "accent", True, 1)
+        self.annotate = button(notes, "标注区域与层数", self.edit_annotation, "link")
         actions = layout(horizontal=True)
         details.addLayout(actions)
         self.choices = {}
@@ -301,10 +316,10 @@ class Window(QMainWindow):
         self.tray = QSystemTrayIcon(self.windowIcon(), self)
         self.tray.setToolTip(NAME)
         menu = QMenu(self)
-        menu.addAction("显示贡献中心", self.restore)
+        menu.addAction("显示套件", self.restore)
         menu.addAction("打开数据目录", self.open_root)
         menu.addSeparator()
-        menu.addAction("退出贡献中心", self.exit_app)
+        menu.addAction("退出套件", self.exit_app)
         self.tray.setContextMenu(menu)
         self.tray.activated.connect(self.activate_tray)
         if QSystemTrayIcon.isSystemTrayAvailable():
@@ -353,7 +368,7 @@ class Window(QMainWindow):
             and self.info["recorder"]["running"]
             and not confirm(
                 self,
-                "退出贡献中心会暂停自动同步。设备采集将独立继续。\n\n若要移动便携目录，请先在主窗口停止设备采集。仍要退出吗？",
+                "退出套件会暂停自动同步。设备采集将独立继续。\n\n若要移动便携目录，请先在主窗口停止设备采集。仍要退出吗？",
             )
         ):
             return
@@ -410,7 +425,8 @@ class Window(QMainWindow):
         self.sync.setText("自动同步已开启" if info["auto"] else "自动同步已关闭")
         self.warning.setText(info["error"] or rec["error"] or "")
         self.warning.setVisible(bool(self.warning.text()))
-        self.pages.setCurrentIndex(int(bool(records)))
+        if not self.predict_tab.isChecked():
+            self.pages.setCurrentIndex(int(bool(records)))
         if not records:
             self.step.setText("设备采集中" if running else "准备采集")
             self.head.setText("等待第一盘记录" if running else "记录第一盘打印")
@@ -446,6 +462,8 @@ class Window(QMainWindow):
         self.jobs.clear()
         for row in self.rows:
             status = "已排除" if row["excluded"] else row["status"]
+            if row["annotation"] and not row["excluded"]:
+                status = "炸单" if row["label"] == "visible_failure" else "成品有瑕疵"
             self.jobs.addItem(f"{local_time(row['day'])}    {status}\n{description(row)}")
             self.jobs.item(self.jobs.count() - 1).setToolTip(description(row))
         self.jobs.setCurrentRow(pos)
@@ -458,6 +476,7 @@ class Window(QMainWindow):
             btn.setChecked(bool(r and r["label"] == key))
             btn.setEnabled(bool(r and r["state"] in FINISHED))
         self.exclude.setEnabled(bool(r))
+        self.annotate.setEnabled(bool(r and r["state"] in FINISHED))
         self.exclude.setText("恢复贡献" if r and r["excluded"] else "排除此单")
         self.title.setText(description(r) if r else "此筛选下暂无记录")
         self.subtitle.setText(
@@ -470,13 +489,29 @@ class Window(QMainWindow):
             verdict = "已排除" if r["excluded"] else r["status"]
             if r["label"] in LABELS:
                 verdict += "  ·  " + LABELS[r["label"]]
-            if r["reason"]:
-                verdict += "  ·  " + REASONS[r["reason"]]
+            note = r["annotation"]
+            if note:
+                issues = note["issues"]
+                verdict = "炸单" if r["label"] == "visible_failure" else "成品有瑕疵"
+                if issues:
+                    verdict += (
+                        "  ·  "
+                        + ISSUES[issues[0]]
+                        + (f" 等 {len(issues)} 项" if len(issues) > 1 else "")
+                    )
+                if note["layer"]:
+                    verdict += f"  ·  第 {note['layer']} 层"
+                if note["regions"]:
+                    verdict += f"  ·  已涂绘 {len({s['frame_pct'] for s in note['regions']})} 帧"
+                if r["excluded"]:
+                    verdict = "已排除  ·  " + verdict
+            elif r["reason"]:
+                verdict += "  ·  " + ISSUES[r["reason"]]
         self.verdict.setText(verdict)
         key = (r["id"], r["version"]) if r else ()
         if self.frame_key == key:
             return
-        self.frame_key, self.picture = key, None
+        self.frame_key, self.picture, self.frames, self.active_pct = key, None, {}, None
         for b in self.thumbs:
             b.hide()
         self.photo.clear()
@@ -489,16 +524,23 @@ class Window(QMainWindow):
     def frames_ready(self, key, result, error):
         if key != self.frame_key:
             return
-        self.frames = []
-        for frame in (result or {}).get("frames", [])[:5]:
+        self.frames = {}
+        result = result or {}
+        for pct, frame in zip(result.get("positions", []), result.get("frames", [])):
             pix = QPixmap()
             if pix.loadFromData(base64.b64decode(frame)):
                 b = self.thumbs[len(self.frames)]
-                b.setIcon(QIcon(pix))
+                regions = (self.row["annotation"] or {}).get("regions", [])
+                b.setIcon(QIcon(overlay(pix, regions, pct)))
+                b.setToolTip(f"录像 {pct}%")
                 b.show()
-                self.frames.append(pix)
+                self.frames[pct] = pix
         if self.frames:
-            self.show_frame(len(self.frames) - 1)
+            last = next(
+                (s["frame_pct"] for s in reversed(regions) if s["frame_pct"] in self.frames),
+                max(self.frames),
+            )
+            self.show_frame(list(self.frames).index(last))
         else:
             self.frame_key = None
             self.photo.setText(error or "没有可用画面")
@@ -506,7 +548,9 @@ class Window(QMainWindow):
     def show_frame(self, index):
         for i, b in enumerate(self.thumbs):
             b.setChecked(index == i)
-        self.picture = self.frames[index]
+        self.active_pct = list(self.frames)[index]
+        regions = (self.row["annotation"] or {}).get("regions", [])
+        self.picture = overlay(self.frames[self.active_pct], regions, self.active_pct)
         self.scale_photo()
 
     def scale_photo(self):
@@ -567,21 +611,33 @@ class Window(QMainWindow):
     def toggle_exclude(self):
         self.change_row("exclude", value=not self.row["excluded"])
 
+    def edit_annotation(self, failed=None):
+        current = self.row
+        if not current:
+            return
+        if failed is None:
+            failed = current["label"] != "visibly_complete"
+        dlg = Review(self, current, self.frames, self.active_pct, failed)
+        try:
+            if dlg.exec() == QDialog.Accepted and dlg.values:
+                if not self.row or (current["id"], current["version"]) != (
+                    self.row["id"],
+                    self.row["version"],
+                ):
+                    QMessageBox.warning(self, NAME, "记录已刷新，请重新选择后标注。")
+                    return
+                self.change_row("review", **dlg.values)
+        finally:
+            dlg.deleteLater()
+
     def review(self, label_key):
         self.choices[label_key].setChecked(self.row["label"] == label_key)
-        reason = None
         if label_key == "visible_failure":
-            dlg = Form(self, "这次炸单的主要原因是？")
-            grid = QGridLayout()
-            dlg.body.addLayout(grid)
-            for i, text in enumerate(REASONS.values()):
-                b = button(dlg.body, text, lambda i=i: dlg.done(i + 1))
-                grid.addWidget(b, i // 2, i % 2)
-            selected = dlg.exec()
-            if not selected:
-                return
-            reason = list(REASONS)[selected - 1]
-        self.change_row("review", label=label_key, reason=reason)
+            self.edit_annotation(True)
+            return
+        if self.row["annotation"] and not confirm(self, "改判将清除当前问题、层数与涂绘。确认继续吗？"):
+            return
+        self.change_row("review", label=label_key)
 
     def settings(self):
         info = self.info
@@ -746,6 +802,7 @@ def main():
 
         ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("Icather.A1PrintRisk.Portable")
     app = QApplication([sys.argv[0]])
+    app.styleHints().setColorScheme(Qt.ColorScheme.Light)
     app.setApplicationName(NAME)
     translator = QTranslator(app)
     if translator.load("qtbase_zh_CN", QLibraryInfo.path(QLibraryInfo.TranslationsPath)):
@@ -769,7 +826,7 @@ def main():
         QMessageBox.critical(
             None,
             NAME,
-            f"无法打开贡献中心。请完整解压到有写入权限的本地目录，并检查数据目录。\n{root}\n{type(exc).__name__}: {str(exc)[:180]}",
+            f"无法打开套件。请完整解压到有写入权限的本地目录，并检查数据目录。\n{root}\n{type(exc).__name__}: {str(exc)[:180]}",
         )
         raise SystemExit(1)
 

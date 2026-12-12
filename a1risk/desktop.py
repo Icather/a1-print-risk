@@ -43,7 +43,7 @@ def discover(root):
                         and ipaddress.ip_address(conn.raddr.ip).is_private
                     ):
                         hosts.add(conn.raddr.ip)
-            if name == "a1打印贡献中心.exe" or name.startswith("python") or (
+            if name in ("a1打印贡献中心.exe", "a1炸单检测套件.exe") or name.startswith("python") or (
                 getattr(sys, "frozen", False) and name == Path(sys.executable).name.lower()
             ):
                 cmd = p.cmdline()

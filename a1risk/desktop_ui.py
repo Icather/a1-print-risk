@@ -47,6 +47,11 @@ QPushButton:disabled, QPushButton#primary:disabled, QPushButton#good:disabled, Q
  color:#91a4a2; background:#e8efed; border-color:#e8efed; }
 QLineEdit, QPlainTextEdit { padding:8px; background:#f7fafa; selection-background-color:#098770; }
 QCheckBox { spacing:7px; padding:3px; }
+QComboBox, QSpinBox {background:#f5faf8; color:#123d35; border:1px solid #b7d1c9; border-radius:6px; padding:4px 8px;}
+QComboBox QAbstractItemView {background:white; color:#153d35; selection-background-color:#d9f5eb; selection-color:#084637;}
+QSlider::groove:horizontal {height:5px; background:#d4e8e0; border-radius:2px;}
+QSlider::sub-page:horizontal {background:#13896c; border-radius:2px;}
+QSlider::handle:horizontal {background:#08735c; border-radius:7px; width:14px; margin:-5px 0;}
 QListWidget { border:none; background:white; outline:0; }
 QListWidget::item { padding:10px 9px; border-radius:9px; margin:2px 0; }
 QListWidget::item:selected { color:#075e4c; background:#def3eb; }
@@ -96,7 +101,7 @@ class Form(QDialog):
     def __init__(self, parent, title):
         super().__init__(parent)
         self.finished.connect(self.deleteLater)
-        self.setWindowTitle("A1 打印贡献中心")
+        self.setWindowTitle("a1炸单检测套件")
         self.setMinimumWidth(495)
         root = layout(self, margin=22, gap=15)
         label(root, title, "brand")

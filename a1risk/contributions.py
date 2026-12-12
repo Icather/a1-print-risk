@@ -8,14 +8,21 @@ import secrets
 from datetime import datetime, timezone
 
 from cryptography.exceptions import InvalidSignature
-from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey, Ed25519PublicKey
+from cryptography.hazmat.primitives.asymmetric.ed25519 import (
+    Ed25519PrivateKey,
+    Ed25519PublicKey,
+)
+
+from .annotations import ISSUES, validate_annotation
 
 FORMAT = "a1risk/1"
+ANNOTATED = "a1risk/2"
 LIMIT = 500
 MAX_BYTES = 2 * 1024 * 1024
 HEX = re.compile("[0-9a-f]{64}")
 FINISHED = ("completed", "failed", "aborted", "cancelled")
-REASONS = ("spaghetti", "detached", "warp", "support", "extrusion", "other")
+LEGACY_REASONS = ("spaghetti", "detached", "warp", "support", "extrusion", "other")
+REASONS = tuple(ISSUES)
 NUMBERS = {
     "layer_count": (1, 50000),
     "layer_height": (0.01, 2),
@@ -143,7 +150,7 @@ def candidate(row):
     evidence = json.loads(row["evidence"] or "null")
     reason = evidence.get("reason") if isinstance(evidence, dict) else None
     failure = row["label"] == "visible_failure"
-    return {
+    result = {
         "features": safe,
         "toolpath": row["toolpath"],
         "origin": row["origin"],
@@ -152,7 +159,16 @@ def candidate(row):
         "recording": hashlib.sha256(("a1risk/1:" + row["video"]).encode()).hexdigest()
         if row["video"]
         else None,
-    }, "已复核" if row["origin"] == "human" else "视觉候选"
+    }
+    if (
+        isinstance(evidence, dict)
+        and evidence.get("share_annotation") is True
+        and row["origin"] == "human"
+    ):
+        result["annotation"] = validate_annotation(
+            evidence["annotation"], safe["layer_count"], bool(row["video"])
+        )
+    return result, "已复核" if row["origin"] == "human" else "视觉候选"
 
 
 def exclude(store, source, run, value):
@@ -173,6 +189,7 @@ def prepare(store, include_vision=False, endpoint=None, only=None):
         delivered = dict(
             store.db.execute("SELECT sample,rev FROM deliveries WHERE endpoint=?", (endpoint,))
         )
+        size = 512
         for row in local_rows(store):
             local = row["source"], row["run"]
             if only is not None and local not in only:
@@ -199,14 +216,24 @@ def prepare(store, include_vision=False, endpoint=None, only=None):
                 )
             if endpoint and delivered.get(sample, 0) >= rev:
                 continue
-            records.append({"sample": sample, "rev": rev, "data": payload})
+            item = {"sample": sample, "rev": rev, "data": payload}
+            size += len(canonical(item)) + 1
+            if size > MAX_BYTES:
+                if endpoint and records:
+                    break
+                raise ValueError("所选记录超过 2 MiB，请缩小贡献范围或按单导出")
+            records.append(item)
             if endpoint and len(records) == LIMIT:
                 break
     if not records:
         return None
     if len(records) > LIMIT:
         raise ValueError("一次最多导出 500 条，请分批选择")
-    body = {"format": FORMAT, "author": author(store), "records": records}
+    detailed = any(
+        r["data"] and ("annotation" in r["data"] or r["data"]["reason"] not in (None, *LEGACY_REASONS))
+        for r in records
+    )
+    body = {"format": ANNOTATED if detailed else FORMAT, "author": author(store), "records": records}
     body["signature"] = key(store).sign(canonical(body)).hex()
     validate(body)
     return body
@@ -217,14 +244,16 @@ def check(condition):
         raise ValueError("贡献包格式、字段或签名不符合要求")
 
 
-def validate_data(data):
-    check(
-        isinstance(data, dict)
-        and set(data) == {"features", "toolpath", "origin", "target", "reason", "recording"}
-    )
+def validate_data(data, version=FORMAT):
+    fields = {"features", "toolpath", "origin", "target", "reason", "recording"}
+    check(isinstance(data, dict))
+    if version == ANNOTATED and "annotation" in data:
+        fields.add("annotation")
+    check(set(data) == fields)
     check(type(data["target"]) is int and data["target"] in (0, 1))
     check(data["origin"] in ("human", "vision"))
     check(data["reason"] is None or (data["target"] == 1 and data["reason"] in REASONS))
+    check(version == ANNOTATED or data["reason"] in (None, *LEGACY_REASONS))
     check(isinstance(data["toolpath"], str) and HEX.fullmatch(data["toolpath"]))
     recording = data["recording"]
     check(
@@ -239,11 +268,18 @@ def validate_data(data):
         and f["feature_version"] == 1
         and {"layer_count", "max_z_mm", "estimated_grams"} <= f.keys()
     )
-    check(f.keys() <= (NUMBERS.keys() | {"printer_model", "feature_version", "materials", "support_used"}))
+    check(
+        f.keys() <= (NUMBERS.keys() | {"printer_model", "feature_version", "materials", "support_used"})
+    )
     for k in NUMBERS.keys() & f.keys():
         low, high = NUMBERS[k]
         check(type(f[k]) in (int, float) and low <= f[k] <= high)
     check(int(f["layer_count"]) == f["layer_count"])
+    if "annotation" in data:
+        check(data["origin"] == "human")
+        note = validate_annotation(data["annotation"], f["layer_count"], bool(recording))
+        if data["target"]:
+            check(data["reason"] == (note["issues"] or ["other"])[0])
     check(type(f.get("support_used", False)) is bool)
     materials = f.get("materials", [])
     check(
@@ -256,7 +292,9 @@ def validate_data(data):
 def validate(bundle):
     check(isinstance(bundle, dict) and set(bundle) == {"format", "author", "records", "signature"})
     check(
-        bundle["format"] == FORMAT and isinstance(bundle["author"], str) and HEX.fullmatch(bundle["author"])
+        bundle["format"] in (FORMAT, ANNOTATED)
+        and isinstance(bundle["author"], str)
+        and HEX.fullmatch(bundle["author"])
     )
     check(isinstance(bundle["signature"], str) and re.fullmatch("[0-9a-f]{128}", bundle["signature"]))
     check(isinstance(bundle["records"], list) and 0 < len(bundle["records"]) <= LIMIT)
@@ -275,7 +313,7 @@ def validate(bundle):
         check(row["sample"] not in seen and type(row["rev"]) is int and 0 < row["rev"] < 2**53)
         seen.add(row["sample"])
         if row["data"] is not None:
-            validate_data(row["data"])
+            validate_data(row["data"], bundle["format"])
 
 
 def receive(store, bundle, *, trusted_file=False):
@@ -301,7 +339,8 @@ def receive(store, bundle, *, trusted_file=False):
                 result["skipped"] += 1
                 continue
             store.db.execute(
-                "INSERT OR REPLACE INTO inbox VALUES(?,?,?,?,?)", (*identity, item["rev"], encoded, utc())
+                "INSERT OR REPLACE INTO inbox VALUES(?,?,?,?,?)",
+                (*identity, item["rev"], encoded, utc()),
             )
             if encoded is None:
                 result["withdrawn"] += 1
@@ -312,15 +351,32 @@ def receive(store, bundle, *, trusted_file=False):
     return {**result, "receipt": hashlib.sha256(canonical(bundle)).hexdigest()}
 
 
-def received_rows(store, include_vision=False):
+def received_rows(store, include_vision=False, *, with_local=False):
     # Count each recorded print once, even when two collectors observed it.
     rows = store.db.execute("SELECT * FROM inbox WHERE payload IS NOT NULL ORDER BY author,sample")
     by_evidence = {}
-    for row in rows:
-        data = json.loads(row["payload"])
+    # A local record may already have been imported from our own signed export.
+    own = author(store) if with_local else None
+
+    def samples():
+        local_ids = set()
+        if with_local:
+            for row in local_rows(store):
+                if row["sample"]:
+                    local_ids.add(row["sample"])
+                if row["excluded"] or row["origin"] != "human":
+                    continue
+                data, _ = candidate(row)
+                if data:
+                    yield [own, row["sample"] or (row["source"], row["run"])], data
+        for row in rows:
+            if row["author"] == own and row["sample"] in local_ids:
+                continue
+            yield [row["author"], row["sample"]], json.loads(row["payload"])
+
+    for identity, data in samples():
         if data["origin"] == "vision" and not include_vision:
             continue
-        identity = [row["author"], row["sample"]]
         group = data["recording"] or tuple(identity)
         by_evidence.setdefault(group, []).append(
             {
@@ -330,6 +386,7 @@ def received_rows(store, include_vision=False):
                 "target": data["target"],
                 "label_origin": data["origin"],
                 "reason": data["reason"],
+                **({"annotation": data["annotation"]} if "annotation" in data else {}),
             }
         )
     for group in by_evidence.values():

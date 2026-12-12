@@ -133,6 +133,8 @@ class PortableTests(unittest.TestCase):
             for b in dlg.findChildren(QPushButton):
                 if b.text() == "翘边":
                     b.click()
+                    dlg.layer.setValue(23)
+                    dlg.save()
                     return
             dlg.reject()
 
@@ -140,12 +142,73 @@ class PortableTests(unittest.TestCase):
         window.choices["visible_failure"].click()
         self.wait_idle(window)
         self.assertEqual(window.row["reason"], "warp")
+        self.assertEqual(window.row["annotation"]["layer"], 23)
         window.tabs[2].click()
         window.exclude.click()
         self.wait_idle(window)
         self.assertIsNone(window.row)
         window.tabs[0].click()
         self.assertTrue(window.row["excluded"])
+        window.close()
+
+    def test_annotate_multiple_frames_undo_and_layer(self):
+        from PySide6.QtCore import QPoint, Qt
+        from PySide6.QtGui import QPixmap
+        from PySide6.QtTest import QTest
+
+        from a1risk.annotation_ui import Review
+
+        pix = QPixmap(800, 400)
+        pix.fill(Qt.white)
+        row = {"layers": 75, "video": True, "reason": None}
+        dlg = Review(None, row, {12: pix, 95: pix}, 12)
+        self.addCleanup(dlg.deleteLater)
+        dlg.show()
+        self.app.processEvents()
+        canvas = dlg.canvas
+        self.assertIsNone(canvas.point(QPoint(-1, -1)))
+        start = canvas.rect().center()
+        QTest.mousePress(canvas, Qt.LeftButton, Qt.NoModifier, start)
+        QTest.mouseMove(canvas, start + QPoint(35, 20))
+        QTest.mouseRelease(canvas, Qt.LeftButton, Qt.NoModifier, start + QPoint(35, 20))
+        self.assertEqual(len(canvas.regions), 1)
+        self.assertAlmostEqual(canvas.regions[0]["points"][0][0], 5000, delta=60)
+        dlg.frames[95].click()
+        QTest.mouseClick(canvas, Qt.LeftButton, Qt.NoModifier, start)
+        self.assertEqual(len(canvas.regions), 2)
+        dlg.undo.click()
+        self.assertEqual([s["frame_pct"] for s in canvas.regions], [12])
+        dlg.layer.setValue(100)
+        dlg.options["overhang"].click()
+        dlg.options["nozzle_blob"].click()
+        dlg.outcome.button(0).click()
+        dlg.save()
+        self.assertEqual(dlg.values["label"], "visibly_complete")
+        self.assertFalse(dlg.values["share_annotation"])
+        self.assertEqual(dlg.values["annotation"]["layer"], 75)
+        self.assertEqual(dlg.values["annotation"]["issues"], ["overhang", "nozzle_blob"])
+
+    def test_prediction_persists_during_refresh(self):
+        from a1risk.portable import Window
+
+        path = self.root / "test.gcode"
+        path.write_text(
+            "; printer_model = Bambu Lab A1\n; total filament weight [g] : 2.5\n; max_z_height: 8\nG1 E1\n"
+        )
+        window = Window(self.root)
+        self.addCleanup(window.deleteLater)
+        self.addCleanup(window.tray.hide)
+        window.show()
+        self.wait_idle(window)
+        window.predict_tab.click()
+        window.prediction.load(path)
+        self.wait_idle(window)
+        self.assertEqual(window.prediction.estimate.text(), "样本不足")
+        window.refresh()
+        self.wait_idle(window)
+        self.assertTrue(window.prediction.isVisible())
+        window.review_tab.click()
+        self.assertEqual(window.pages.currentIndex(), 0)
         window.close()
 
     def test_offline_preview_save_and_reimport_in_native_window(self):
