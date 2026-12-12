@@ -13,7 +13,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from .local_printer import Storage, credentials, telemetry
-from . import privacy
+from . import privacy, recording
 from .store import open_store
 
 ACTIVE = {"PREPARE", "RUNNING", "PAUSE", "SLICING"}
@@ -24,10 +24,22 @@ def now():
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
 
 
+class SubscriptionRejected(PermissionError):
+    """Only an explicit MQTT rejection requires a changed device credential."""
+
+
 def save(path, state):
     tmp = path.with_suffix(".new")
-    tmp.write_text(json.dumps(state, ensure_ascii=False, indent=2), encoding="utf-8")
-    os.replace(tmp, path)
+    payload = json.dumps(state, ensure_ascii=False, indent=2)
+    for n in range(7):
+        try:
+            tmp.write_text(payload, encoding="utf-8")
+            os.replace(tmp, path)
+            return
+        except PermissionError:
+            if n == 6:
+                raise
+            time.sleep(.02 * 2**n)
 
 
 def packages(ftp):
@@ -220,7 +232,9 @@ def monitor(args):
         s["source"] = source
         if args.live:
             s["allow_device_file"] = True
-        q = queue.Queue()
+        direct = args.live and not args.no_video
+        q = recording.Reports() if direct else queue.Queue()
+        camera = None
         client = telemetry(args.host,serial,code,ctx,q)
         connected_since = time.monotonic()
         due = persist = 0
@@ -236,7 +250,7 @@ def monitor(args):
                 if args.live and privacy.paused(store.root):
                     return
                 if "connection" in event:
-                    raise PermissionError("状态订阅失败，检查访问码和打印机的局域网权限")
+                    raise SubscriptionRejected("状态订阅失败，检查访问码和打印机的局域网权限")
                 prior = dict(s["report"])
                 s["report"].update(event)
                 machine = s["report"].get("gcode_state")
@@ -249,12 +263,13 @@ def monitor(args):
                         s = close_live_run(store.root,s,None if ready else "缺少切片，可手动关联后复核")
                         s["report"] = incoming
                         due = 0
-                if args.live and s["stage"]=="printing" and machine in ACTIVE and prior.get("gcode_file") and (
-                        event.get("gcode_file") and event["gcode_file"] != prior["gcode_file"]
-                        and s.get("confirmed_file") and prior["gcode_state"]=="RUNNING"):
-                    incoming = s["report"]
+                if args.live and s["stage"]=="printing" and recording.changed_task(prior, event):
+                    incoming = dict(event, gcode_state=machine)
                     s["report"] = prior
                     s["outcome"] = "interrupted"
+                    if camera:
+                        camera.finish(store,s)
+                        camera = None
                     record(store,s)
                     s = close_live_run(store.root,s,"断线期间任务切换，上一单终态未知")
                     s["report"] = incoming
@@ -262,7 +277,8 @@ def monitor(args):
                 if s["stage"] == "ready" and machine in ACTIVE:
                     # Do not associate a previous job name from a partial status update.
                     if args.live:
-                        for field in ("gcode_file","subtask_name"):
+                        for field in ("gcode_file","subtask_name","subtask_id","task_id",
+                                      "layer_num","total_layer_num","gcode_start_time"):
                             if field not in event:
                                 s["report"].pop(field,None)
                     s.update(stage="printing",run=time.time_ns()//1000000,started=now())
@@ -270,10 +286,23 @@ def monitor(args):
                     due = 0
                 if s["stage"] == "printing" and machine == "RUNNING" and s["report"].get("gcode_file"):
                     s["confirmed_file"] = s["report"]["gcode_file"]
+                if direct and s["stage"]=="printing" and machine in ACTIVE and q.consumed:
+                    if camera is None:
+                        camera = recording.Camera(store.root,q,args.host,ctx,code)
+                        camera.start(s)
+                    s.update(camera_status=camera.status,camera_frames=camera.count)
                 if s["stage"] == "printing" and (machine in TERMINAL or (args.live and machine=="IDLE")):
                     if s.get("confirmed_file") and not s["report"].get("gcode_file"):
                         s["report"]["gcode_file"] = s["confirmed_file"]
                     s.update(stage="collecting",ended=now(),outcome=TERMINAL.get(machine,"interrupted"))
+                    if camera:
+                        camera.finish(store,s)
+                        camera = None
+                    elif direct and not s.get("video"):
+                        try:
+                            recording.archive(store,s)
+                        except Exception as exc:
+                            s["camera_status"] = "直连录像未归档 · " + type(exc).__name__
                     record(store,s)
                     due = 0
                 if s["stage"] == "collecting" and machine in ACTIVE:
@@ -292,11 +321,14 @@ def monitor(args):
                         elif s["stage"] == "pairing" and machine in ACTIVE:
                             if not args.live:
                                 raise ValueError("设备已有任务运行，无法取得本单开打前的录像清单")
-                            _, videos = live_baseline(args.host,code,ctx,not args.no_video)
                             s.update(stage="printing",run=time.time_ns()//1000000,started=None,
-                                observed_at=now(),baseline_phase="during_print",before_video=videos,
+                                observed_at=now(),baseline_phase="during_print",before_video=None,
                                 before_packages={},allow_device_file=True)
                             record(store,s)
+                            if direct:
+                                camera = recording.Camera(store.root,q,args.host,ctx,code)
+                                camera.start(s)
+                            _, s["before_video"] = live_baseline(args.host,code,ctx,not args.no_video)
                             due = 0
                         elif s["stage"] == "pairing" and not machine and time.monotonic()-connected_since > 30:
                             raise TimeoutError("已订阅但尚未读到打印机状态，请检查局域网访问权限")
@@ -323,6 +355,8 @@ def monitor(args):
                     persist=time.monotonic()+2
             save(path,s)
         finally:
+            if camera:
+                camera.close()
             client.disconnect()
             client.loop_stop()
 
@@ -368,10 +402,14 @@ def main():
             break
         except (OSError, ftplib.Error) as exc:
             status = Path(args.data) / ("连续采集.json" if args.live else "首单验收.json")
-            state = json.loads(status.read_text(encoding="utf-8"))
-            state["last_error"] = str(exc)[:240]
-            save(status,state)
-            if isinstance(exc, PermissionError):
+            try:
+                state = json.loads(status.read_text(encoding="utf-8"))
+                state["last_error"] = str(exc)[:240]
+                save(status,state)
+            except OSError:
+                # A temporarily locked state file cannot report its own lock.
+                pass
+            if isinstance(exc, SubscriptionRejected):
                 # Only try a rejected login again once the owner changes the credential.
                 import win32cred
                 from .pair import target

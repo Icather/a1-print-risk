@@ -41,7 +41,7 @@ from PySide6.QtWidgets import (
 
 from . import dashboard, desktop, manual_slice, privacy
 from .annotation_ui import Review, overlay
-from .annotations import ISSUES
+from .annotations import ISSUES, stroke_key
 from .bambu_ui import Account
 from .contributions import FINISHED, MAX_BYTES, canonical, init, validate
 from .desktop_ui import STYLE, Form, artwork, button, card, label, layout
@@ -49,6 +49,7 @@ from .fleet_ui import manage
 from .forecast import forecast
 from .github_ui import GitHubDialog
 from .prediction_ui import Prediction
+from .replay_ui import Replay, clip_for_row
 from .store import open_store
 
 NAME = "a1炸单检测套件"
@@ -143,6 +144,8 @@ class Operation(QRunnable):
             with open_store(self.root) as store:
                 if self.action == "forecast":
                     value = forecast(store, self.params["path"])
+                elif self.action == "frames":
+                    value = clip_for_row(store, self.params)
                 elif self.action == "connect":
                     value = desktop.start(store.root, **self.params)
                 elif self.action == "cloud":
@@ -311,6 +314,9 @@ class Window(QMainWindow):
         self.photo.setAlignment(Qt.AlignCenter)
         self.photo.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Ignored)
         self.photo.setMinimumHeight(95)
+        self.replay = Replay()
+        self.replay.shown.connect(self.show_video_frame)
+        details.addWidget(self.replay)
         thumbs = layout(horizontal=True, gap=6)
         details.addLayout(thumbs)
         self.thumbs = []
@@ -444,6 +450,8 @@ class Window(QMainWindow):
             self.status.setText("本地处理  ·  原始切片与录像留在本机")
         rec, records = info["recorder"], info["records"]
         running = rec["running"]
+        if running and rec.get("stage") == "printing" and rec.get("camera_status") and not self.busy:
+            self.status.setText(f"{rec['camera_status']}  ·  已保留 {rec['camera_frames']} 帧")
         stopping = running and rec.get("paused")
         self.record_btn.setChecked(running)
         self.record_btn.setText("正在停止…" if stopping else "● 记录已开" if running else "○ 记录已关")
@@ -545,7 +553,7 @@ class Window(QMainWindow):
                 if note["layer"]:
                     verdict += f"  ·  第 {note['layer']} 层"
                 if note["regions"]:
-                    verdict += f"  ·  已涂绘 {len({s['frame_pct'] for s in note['regions']})} 帧"
+                    verdict += f"  ·  已涂绘 {len({stroke_key(s) for s in note['regions']})} 帧"
                 if r["excluded"]:
                     verdict = "已排除  ·  " + verdict
             elif r["reason"]:
@@ -555,6 +563,7 @@ class Window(QMainWindow):
         if self.frame_key == key:
             return
         self.frame_key, self.picture, self.frames, self.active_pct = key, None, {}, None
+        self.replay.reset()
         for b in self.thumbs:
             b.hide()
         self.photo.clear()
@@ -569,14 +578,19 @@ class Window(QMainWindow):
                 else "选择其他筛选条件查看打印记录"
             )
             return
-        self.photo.setText("正在提取延时画面…")
-        self.dispatch("frames", {"id": r["id"]}, lambda result, err: self.frames_ready(key, result, err))
+        self.photo.setText("正在打开本地录像…")
+        self.choices["visible_failure"].setEnabled(False)
+        self.annotate.setEnabled(False)
+        self.dispatch("frames", {"id": r["id"], "version": r["version"]},
+                      lambda result, err: self.frames_ready(key, result, err))
 
     def frames_ready(self, key, result, error):
         if key != self.frame_key:
             return
         self.frames = {}
         result = result or {}
+        self.choices["visible_failure"].setEnabled(self.row["state"] in FINISHED)
+        self.annotate.setEnabled(self.row["state"] in FINISHED)
         for pct, frame in zip(result.get("positions", []), result.get("frames", [])):
             pix = QPixmap()
             if pix.loadFromData(base64.b64decode(frame)):
@@ -586,9 +600,20 @@ class Window(QMainWindow):
                 b.setToolTip(f"录像 {pct}%")
                 b.show()
                 self.frames[pct] = pix
+        if result.get("clip"):
+            onset = self.row.get("onset_frame")
+            regions = (self.row.get("annotation") or {}).get("regions", [])
+            if onset is None:
+                onset = next((s["frame_index"] for s in reversed(regions) if "frame_index" in s), 0)
+            try:
+                self.replay.load(result["clip"], onset)
+                return
+            except (ValueError, OSError, RuntimeError, IndexError):
+                self.replay.reset()
+                error = "录像无法解码或帧索引不匹配。请核对本地文件。"
         if self.frames:
             last = next(
-                (s["frame_pct"] for s in reversed(regions) if s["frame_pct"] in self.frames),
+                (stroke_key(s) for s in reversed(regions) if stroke_key(s) in self.frames),
                 max(self.frames),
             )
             self.show_frame(list(self.frames).index(last))
@@ -596,7 +621,18 @@ class Window(QMainWindow):
             self.frame_key = None
             self.photo.setText(error or "没有可用画面")
 
+    def show_video_frame(self, pix, index):
+        for b in self.thumbs:
+            b.setChecked(False)
+        self.active_pct = ("frame", index)
+        regions = (self.row["annotation"] or {}).get("regions", [])
+        self.picture = overlay(pix, regions, self.active_pct) if regions else pix
+        self.scale_photo()
+
     def show_frame(self, index):
+        self.replay.pause()
+        if self.replay.decoder:
+            self.replay.seek(round(list(self.frames)[index] / 100 * (self.replay.decoder.count - 1)))
         for i, b in enumerate(self.thumbs):
             b.setChecked(index == i)
         self.active_pct = list(self.frames)[index]
@@ -721,7 +757,8 @@ class Window(QMainWindow):
 
         button(dlg.body, "选择证书文件…", choose, "link")
         watch = dlg.toggle("同时监听本机 Studio 切片，辅助匹配打印任务", rec.get("watch", True))
-        video = dlg.toggle("有延时录像时一并归档，关闭后不读取录像", rec.get("video_enabled", True))
+        video = dlg.toggle("直连相机被动抽帧，无法取帧时尝试归档 SD 卡录像", rec.get("video_enabled", True))
+        dlg.note("换层和同层满 10 秒时保留新画面。仅在本机保存，不改变打印动作。关闭此项后不读取相机或 SD 卡录像。")
         if rec.get("paused"):
             dlg.note("开启记录也会恢复已配置的自动同步和本机视觉任务。")
         if dlg.confirm("验证并开始采集"):
@@ -772,7 +809,9 @@ class Window(QMainWindow):
             return
         if failed is None:
             failed = current["label"] != "visibly_complete"
-        dlg = Review(self, current, self.frames, self.active_pct, failed)
+        self.replay.pause()
+        dlg = Review(self, current, self.frames, self.active_pct, failed, clip=self.replay.clip,
+                     index=self.replay.index or 0)
         try:
             if dlg.exec() == QDialog.Accepted and dlg.values:
                 if not self.row or (current["id"], current["version"]) != (
@@ -783,6 +822,7 @@ class Window(QMainWindow):
                     return
                 self.change_row("review", **dlg.values)
         finally:
+            dlg.replay.reset()
             dlg.deleteLater()
 
     def review(self, label_key):

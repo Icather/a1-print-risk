@@ -161,6 +161,8 @@ def discover(root, *, fleet=False):
         "cloud": cloud,
         "paused": privacy.paused(root),
         "video_enabled": live.get("video_enabled", True) and not cloud,
+        "camera_status": live.get("camera_status"),
+        "camera_frames": live.get("camera_frames", 0),
         "watch": live.get("studio_watch", not profile_host(root)),
         "stage": live.get("stage"),
         "error": live.get("last_error"),

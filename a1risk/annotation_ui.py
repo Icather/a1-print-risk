@@ -15,7 +15,8 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from .annotations import ISSUES, MAX_POINTS, MAX_STROKES, SCALE, validate_annotation
+from .annotations import ISSUES, MAX_POINTS, MAX_STROKES, SCALE, stroke_key, validate_annotation
+from .replay_ui import Replay
 from .desktop_ui import button, label, layout
 
 
@@ -24,7 +25,7 @@ def draw_strokes(painter, rect, regions, pct):
     painter.setClipRect(rect)
     painter.setRenderHint(QPainter.Antialiasing)
     for stroke in regions:
-        if stroke["frame_pct"] != pct:
+        if stroke_key(stroke) != pct:
             continue
         points = QPolygonF(
             [
@@ -51,6 +52,7 @@ def overlay(pix, regions, pct):
 
 class Canvas(QWidget):
     changed = Signal()
+    drawing = Signal()
 
     def __init__(self, frames, regions):
         super().__init__()
@@ -59,6 +61,7 @@ class Canvas(QWidget):
         self.pct = None
         self.width_pct = 350
         self.stroke = None
+        self.editable = True
         self.setMinimumSize(240, 130)
         self.setCursor(Qt.CrossCursor if frames else Qt.ArrowCursor)
 
@@ -101,6 +104,9 @@ class Canvas(QWidget):
         return sum(len(s["points"]) for s in self.regions)
 
     def mousePressEvent(self, event):
+        self.drawing.emit()
+        if not self.editable:
+            return
         point = self.point(event.position())
         if (
             event.button() != Qt.LeftButton
@@ -109,7 +115,8 @@ class Canvas(QWidget):
             or self.count() >= MAX_POINTS
         ):
             return
-        self.stroke = {"frame_pct": self.pct, "width": self.width_pct, "points": [point]}
+        anchor = {"frame_index": self.pct[1]} if isinstance(self.pct, tuple) else {"frame_pct": self.pct}
+        self.stroke = {**anchor, "width": self.width_pct, "points": [point]}
         self.regions.append(self.stroke)
         self.changed.emit()
         self.update()
@@ -134,7 +141,7 @@ class Canvas(QWidget):
     def erase(self, all_in_frame=False):
         self.stroke = None
         for i in range(len(self.regions) - 1, -1, -1):
-            if self.regions[i]["frame_pct"] == self.pct:
+            if stroke_key(self.regions[i]) == self.pct:
                 self.regions.pop(i)
                 if not all_in_frame:
                     break
@@ -143,7 +150,7 @@ class Canvas(QWidget):
 
 
 class Review(QDialog):
-    def __init__(self, parent, row, frames, active, fail=True):
+    def __init__(self, parent, row, frames, active, fail=True, *, clip=None, index=0):
         super().__init__(parent)
         self.setWindowTitle("a1炸单检测套件  ·  标注问题")
         self.setMinimumSize(805, 515)
@@ -151,7 +158,9 @@ class Review(QDialog):
         self.resize(min(1080, bounds.width() - 55), min(724, bounds.height() - 72))
         self.setObjectName("review")
         note = row.get("annotation") or {}
-        self.layers = row["layers"]
+        self.mapped = clip["frames"] if clip else []
+        self.onset = row.get("onset_frame")
+        self.layers = row["layers"] or max((f.get("total") or 0 for f in self.mapped), default=0)
         self.video = row["video"]
         self.issues = list(note.get("issues", [row["reason"]] if row["reason"] else []))
         self.values = None
@@ -173,6 +182,11 @@ class Review(QDialog):
         columns.addLayout(left, 1)
         self.canvas = Canvas(frames, deepcopy(note.get("regions", [])))
         left.addWidget(self.canvas, 1)
+        self.replay = Replay()
+        left.addWidget(self.replay)
+        self.replay.shown.connect(self.display)
+        self.canvas.drawing.connect(self.replay.pause)
+        self.finished.connect(lambda *_: self.replay.reset())
         self.frames = {}
         thumb = layout(horizontal=True, gap=4)
         left.addLayout(thumb)
@@ -186,7 +200,7 @@ class Review(QDialog):
         size = QSlider(Qt.Horizontal)
         size.setRange(50, 1200)
         size.setValue(self.canvas.width_pct)
-        size.setEnabled(bool(frames))
+        size.setEnabled(bool(frames or self.mapped))
         size.valueChanged.connect(lambda v: setattr(self.canvas, "width_pct", v))
         tools.addWidget(size, 1)
         self.undo = button(tools, "撤销", self.canvas.erase)
@@ -221,15 +235,20 @@ class Review(QDialog):
         right.addLayout(line)
         label(line, "首次出现层", "accent")
         self.layer = QSpinBox()
-        self.layer.setRange(0, min(int(row["layers"] or 50000), 50000))
+        self.layer.setRange(0, min(int(self.layers or 50000), 50000))
         self.layer.setSpecialValueText("不确定")
         self.layer.setValue(note.get("layer") or 0)
         self.layer.setMinimumSize(105, 33)
         line.addWidget(self.layer)
-        label(line, f"/ {row['layers']} 层" if row["layers"] else "总层数未知", "muted")
-        label(right, "层号从 1 起算。时间轴百分比仅表示录像位置，不能确定时留空。", "muted", True)
+        label(line, f"/ {self.layers} 层" if self.layers else "总层数未知", "muted")
+        self.layer.valueChanged.connect(self.manual_layer)
+        self.take = button(right, "采用当前画面的上报层号", self.use_frame, "primary")
+        self.take.setVisible(bool(self.mapped))
+        self.onset_label = label(right, "", "muted", True)
+        self.describe_onset()
         right.addStretch()
-        self.share = QCheckBox("贡献时附上详细标签、层号和涂绘坐标")
+        self.share = QCheckBox("贡献时附上问题类型和层号，精确时刻与逐帧涂绘仅存本地" if self.mapped
+                               else "贡献时附上详细标签、层号和涂绘坐标")
         self.share.setChecked(row.get("share_annotation", False))
         main.addWidget(self.share)
         footer = layout(horizontal=True)
@@ -242,6 +261,44 @@ class Review(QDialog):
         button(footer, "取消", self.reject)
         button(footer, "保存标注", self.save, "primary")
         self.select(active if active in frames else next(iter(frames), None))
+        if clip:
+            try:
+                self.replay.load(clip, index)
+                if active in frames and not self.mapped:
+                    self.select(active)
+            except (OSError, ValueError, IndexError, RuntimeError):
+                self.take.setEnabled(False)
+                self.status.setText("无法打开录像，可手动填写层数。")
+
+    def manual_layer(self, _):
+        self.onset = None
+        self.describe_onset()
+
+    def describe_onset(self):
+        if self.onset is not None and 0 <= self.onset < len(self.mapped):
+            stamp = self.mapped[self.onset]["time"][11:23]
+            self.onset_label.setText(f"已定位到第 {self.onset+1} 帧 · {stamp}。手改层号将解除时刻关联。")
+        else:
+            self.onset_label.setText("换层附近请对照前后帧。收帧和曝光可能有延迟，不确定时留空。"
+                                     if self.mapped else "层号从 1 起算。普通录像没有层号记录，不确定时请留空。")
+
+    def use_frame(self):
+        self.replay.pause()
+        layer = self.replay.layer
+        if layer and layer <= self.layer.maximum():
+            self.layer.setValue(layer)
+            self.onset = self.replay.index
+            self.describe_onset()
+
+    def display(self, pix, index):
+        key = ("frame", index)
+        self.canvas.frames = {key: pix} if self.mapped else {
+            **{k: v for k, v in self.canvas.frames.items() if not isinstance(k, tuple)}, key: pix
+        }
+        self.select(key)
+        layer = self.replay.layer
+        self.take.setEnabled(bool(layer and layer <= self.layer.maximum()))
+        self.take.setText(f"用第 {layer} 层和当前帧填报" if layer else "当前画面没有层号")
 
     def sharing(self, enabled):
         self.hint.setText(
@@ -265,25 +322,31 @@ class Review(QDialog):
         )
 
     def select(self, pct):
+        if not isinstance(pct, tuple):
+            self.replay.pause()
+        self.canvas.editable = bool(self.mapped or not isinstance(pct, tuple))
+        self.canvas.setCursor(Qt.CrossCursor if self.canvas.editable and pct is not None else Qt.ArrowCursor)
         self.canvas.pct = pct
         self.canvas.stroke = None
         self.canvas.update()
         self.update_count()
 
     def update_count(self):
-        marked = [s["frame_pct"] for s in self.canvas.regions]
+        marked = [stroke_key(s) for s in self.canvas.regions]
         for pct, b in self.frames.items():
             b.setText(f"{pct}%" + (" •" if pct in marked else ""))
             b.setChecked(self.canvas.pct == pct)
         count = marked.count(self.canvas.pct)
         self.undo.setEnabled(count > 0)
         self.clear.setEnabled(count > 0)
-        if len(marked) >= MAX_STROKES or self.canvas.count() >= MAX_POINTS:
+        if not self.canvas.editable:
+            self.status.setText("普通录像可播放预览，点击上方百分比画面后可涂绘。")
+        elif len(marked) >= MAX_STROKES or self.canvas.count() >= MAX_POINTS:
             self.status.setText("本单涂绘已达上限。可撤销或清空此帧再继续。")
         else:
             self.status.setText(
                 f"按住左键涂绘问题区域。本帧 {count} 笔，已标 {len(set(marked))} 帧。"
-                if self.frames
+                if self.canvas.frames
                 else "未加载录像时，区域标注不可用。"
             )
 
@@ -299,10 +362,15 @@ class Review(QDialog):
                 self.hint.setText("请至少选择一类瑕疵，或在复核页选择「外观完成」。")
                 return
             note["issues"] = ["other"]
-        validate_annotation(note, self.layers, self.video)
+        try:
+            validate_annotation(note, self.layers, self.video, frame_count=len(self.mapped))
+        except ValueError as exc:
+            self.hint.setText(str(exc))
+            return
         self.values = {
             "label": "visible_failure" if failure else "visibly_complete",
             "annotation": note,
             "share_annotation": self.share.isChecked(),
+            "onset_frame": self.onset,
         }
         self.accept()

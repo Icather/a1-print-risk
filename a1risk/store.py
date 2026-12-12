@@ -24,6 +24,11 @@ CREATE TABLE IF NOT EXISTS runs (
     upstream_verdict TEXT, failure_reason TEXT, video TEXT, video_ref TEXT,
     PRIMARY KEY (source, run)
 );
+CREATE TABLE IF NOT EXISTS camera_timelines (
+    source TEXT NOT NULL, run INTEGER NOT NULL, video TEXT NOT NULL, frames TEXT NOT NULL,
+    PRIMARY KEY(source,run,video),
+    FOREIGN KEY(source,run) REFERENCES runs(source,run) ON DELETE CASCADE
+);
 CREATE TABLE IF NOT EXISTS observations (
     id INTEGER PRIMARY KEY, source TEXT NOT NULL, run INTEGER NOT NULL,
     origin TEXT NOT NULL, method TEXT NOT NULL, label TEXT NOT NULL, video TEXT, evidence TEXT,

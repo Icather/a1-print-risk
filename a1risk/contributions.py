@@ -178,9 +178,13 @@ def candidate(row):
         and evidence.get("share_annotation") is True
         and row["origin"] == "human"
     ):
-        result["annotation"] = validate_annotation(
-            evidence["annotation"], safe["layer_count"], bool(row["video"])
-        )
+        note = evidence["annotation"]
+        # Exact local frame offsets have no equivalent in the public percentage schema.
+        if isinstance(note, dict) and isinstance(note.get("regions"), list):
+            note = {**note, "regions": [s for s in note["regions"]
+                                         if not isinstance(s, dict) or "frame_index" not in s]}
+        if not isinstance(note, dict) or any(note.values()):
+            result["annotation"] = validate_annotation(note, safe["layer_count"], bool(row["video"]))
     return result, "已复核" if row["origin"] == "human" else "视觉候选"
 
 

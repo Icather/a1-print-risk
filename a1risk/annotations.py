@@ -24,7 +24,13 @@ MAX_POINTS = 2048
 SCALE = 10000
 
 
-def validate_annotation(value, layers, has_video):
+def stroke_key(stroke):
+    if "frame_index" in stroke:
+        return ("frame", stroke["frame_index"])
+    return stroke["frame_pct"]
+
+
+def validate_annotation(value, layers, has_video, *, frame_count=0):
     def require(ok):
         if not ok:
             raise ValueError("请检查问题类型、发生层数或画面涂绘范围")
@@ -41,8 +47,13 @@ def validate_annotation(value, layers, has_video):
     require(not regions or has_video)
     total = 0
     for stroke in regions:
-        require(isinstance(stroke, dict) and set(stroke) == {"frame_pct", "width", "points"})
-        require(type(stroke["frame_pct"]) is int and stroke["frame_pct"] in FRAME_PCT)
+        require(isinstance(stroke, dict))
+        if "frame_index" in stroke:
+            require(set(stroke) == {"frame_index", "width", "points"})
+            require(type(stroke["frame_index"]) is int and 0 <= stroke["frame_index"] < frame_count)
+        else:
+            require(set(stroke) == {"frame_pct", "width", "points"})
+            require(type(stroke["frame_pct"]) is int and stroke["frame_pct"] in FRAME_PCT)
         require(type(stroke["width"]) is int and 10 <= stroke["width"] <= 1500)
         points = stroke["points"]
         require(isinstance(points, list) and 0 < len(points) <= MAX_POINTS)
