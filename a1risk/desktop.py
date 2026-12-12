@@ -12,6 +12,7 @@ import sys
 import tempfile
 import threading
 import time
+import unicodedata
 from contextlib import contextmanager
 from pathlib import Path
 
@@ -22,6 +23,37 @@ from .store import open_store
 from .vision import FRACTIONS
 
 launch_lock = threading.Lock()
+ALIAS = "设备别名.txt"
+
+
+def _clean_alias(value):
+    text = unicodedata.normalize("NFC", value.strip())
+    if len(text) > 24 or any(not c.isprintable() for c in text):
+        raise ValueError("名称最多 24 个字符，请使用单行可见文字")
+    return text
+
+
+def profile_alias(root):
+    try:
+        return _clean_alias((root / ALIAS).read_text(encoding="utf-8"))
+    except (ValueError, OSError):
+        return ""
+
+
+def rename_profile(root, value):
+    """Keep display names local, independent of printer identity and recorder writes."""
+    name = _clean_alias(value)
+    path = root / ALIAS
+    if not name:
+        path.unlink(missing_ok=True)
+        return
+    with tempfile.NamedTemporaryFile("w", encoding="utf-8", dir=root, delete=False) as f:
+        pending = Path(f.name)
+        f.write(name)
+    try:
+        pending.replace(path)
+    finally:
+        pending.unlink(missing_ok=True)
 
 
 def state(root):

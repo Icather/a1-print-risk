@@ -36,7 +36,7 @@ def read_frame(stream, received=None):
         return data, photo.size
 
 
-def pictures(host, ctx, code, received=None):
+def pictures(host, ctx, code, received=None, *, on_stream=None):
     if not (len(code) == 8 and code.isascii() and code.isalnum()):
         raise ValueError("需要 8 位局域网访问码")
     if not ctx.check_hostname and not getattr(ctx, "serial", None):
@@ -46,6 +46,8 @@ def pictures(host, ctx, code, received=None):
         ctx.wrap_socket(conn, server_hostname=host) as tls,
     ):
         tls.settimeout(10)
+        if on_stream is not None and not on_stream(tls):
+            return
         tls.sendall(struct.pack("<4I32s32s", 64, 12288, 0, 0, b"bblp", code.encode("ascii")))
         with tls.makefile("rb") as stream:
             while True:

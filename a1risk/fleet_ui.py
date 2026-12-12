@@ -5,7 +5,7 @@ import subprocess
 import sys
 
 from PySide6.QtCore import QProcess, QTimer
-from PySide6.QtWidgets import QListWidget, QMessageBox
+from PySide6.QtWidgets import QLineEdit, QListWidget, QMessageBox
 
 from . import desktop
 from .desktop_ui import Form, button, layout
@@ -26,28 +26,43 @@ def open_profile(path):
 
 def manage(window):
     root = window.root
-    dlg = Form(window, "多机管理")
-    dlg.resize(640, 465)
+    dlg = Form(window, "多机管理", cancel="关闭")
+    dlg.resize(735, 500)
     dlg.note(
-        "每台 A1 使用独立窗口、样本库和采集进程。打开其他设备不会停止当前采集。标注、预测和贡献只使用所在窗口的样本库。"
+        "每台 A1 独立采集。重命名只改本机显示名称。空闲串流只在本机显示，开始打印时自动关闭。"
     )
     listing = QListWidget()
     dlg.body.addWidget(listing, 1)
     info = dlg.note("")
     paths = []
+    running_by_path = {}
+
+    def selected_path():
+        index = listing.currentRow()
+        return paths[index] if 0 <= index < len(paths) else None
+
+    def update_actions():
+        path = selected_path()
+        rename_btn.setEnabled(bool(path))
+        stream_btn.setEnabled(bool(path))
+        if path:
+            window.cameras.update_button(stream_btn, path, running_by_path[path])
+            count = sum(running_by_path.values())
+            hint = stream_btn.toolTip() if not stream_btn.isEnabled() else "双击列表可打开对应设备窗口。"
+            info.setText(f"{count} 台正在采集    ·    {hint}")
 
     def refresh():
         rows = desktop.discover(root, fleet=True)
-        index = listing.currentRow()
-        selected = paths[index] if index >= 0 else root
+        selected = selected_path() or root
+        listing.blockSignals(True)
         listing.clear()
         paths.clear()
-        count = 0
+        running_by_path.clear()
         for p, host, running, stage, progress, error in rows["fleet"]:
-            desc = "主库" if not paths else "A1"
+            running_by_path[p] = running
+            desc = desktop.profile_alias(p) or ("主库" if not paths else "A1")
             status = "未采集" if host else "未连接"
             if running:
-                count += 1
                 status = {
                     "ready": "等待下一单",
                     "printing": f"打印中 {progress or 0}%",
@@ -62,7 +77,37 @@ def manage(window):
             )
             paths.append(p)
         listing.setCurrentRow(paths.index(selected) if selected in paths else 0)
-        info.setText(f"{count} 台正在采集    ·    双击打开设备窗口，在对应窗口连接或停止采集。")
+        listing.blockSignals(False)
+        update_actions()
+
+    def rename():
+        path = selected_path()
+        if path is None:
+            return
+        edit = Form(dlg, "重命名打印机")
+        edit.note(listing.currentItem().text().strip())
+        name = edit.field("本机显示名称 · 最多 24 个字符", desktop.profile_alias(path))
+        name.setPlaceholderText("留空恢复默认名称")
+        name.selectAll()
+        name.setFocus()
+        edit.note("留空可恢复默认名称。改名不会更改打印机设置、配对信息、数据目录或已有记录。")
+        if not edit.confirm("保存名称"):
+            return
+        try:
+            desktop.rename_profile(path, name.text())
+        except (ValueError, OSError) as exc:
+            QMessageBox.warning(dlg, "无法重命名", str(exc))
+            return
+        if path == root:
+            window.update_identity()
+        if path in window.cameras.windows:
+            window.cameras.windows[path].set_name()
+        refresh()
+
+    def toggle_stream():
+        path = selected_path()
+        if path:
+            window.cameras.toggle(dlg, path, running_by_path[path])
 
     def launch(path):
         try:
@@ -84,15 +129,29 @@ def manage(window):
             return
         launch(path)
 
-    host = dlg.field("新 A1 的局域网 IPv4 地址")
-    host.setPlaceholderText("填写地址后点「添加 A1」，在新窗口连接并输入访问码")
+    controls = layout(horizontal=True, gap=8)
+    dlg.body.addLayout(controls)
+    button(controls, "打开所选设备", choose)
+    rename_btn = button(controls, "重命名", rename)
+    stream_btn = button(controls, "开启串流", toggle_stream, "good")
+    controls.addStretch()
+    dlg.note("添加另一台打印机")
+    host = QLineEdit()
+    host.setPlaceholderText("填写新 A1 的局域网 IPv4 地址，打开对应窗口后再输入访问码")
     actions = layout(horizontal=True)
     dlg.body.addLayout(actions)
-    button(actions, "打开所选设备", choose)
+    actions.addWidget(host, 1)
     button(actions, "添加 A1", add, "primary")
     listing.itemDoubleClicked.connect(lambda _: choose())
+    listing.currentRowChanged.connect(update_actions)
+    window.cameras.changed.connect(update_actions)
     refresh()
     timer = QTimer(dlg)
     timer.timeout.connect(refresh)
     timer.start(6000)
-    dlg.exec()
+    try:
+        dlg.exec()
+    finally:
+        timer.stop()
+        window.cameras.changed.disconnect(update_actions)
+        window.cameras.close_all(dlg)

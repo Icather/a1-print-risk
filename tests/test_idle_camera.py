@@ -1,0 +1,207 @@
+"""Synthetic LAN clients only. No credentials, printers or user libraries are accessed."""
+
+import importlib.util
+import json
+import os
+import tempfile
+import threading
+import unittest
+from pathlib import Path
+from unittest.mock import Mock, patch
+
+from a1risk import bambu_cloud, desktop, privacy
+
+GUI = all(importlib.util.find_spec(n) for n in ("PySide6", "PIL"))
+
+
+class ProfileTests(unittest.TestCase):
+    def test_names_are_per_profile_and_independent_of_identity(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        original = '{"host":"192.168.5.10","source":"a","stage":"printing"}'
+        (root / "连续采集.json").write_text(original)
+        second = desktop.new_profile(root, "192.168.5.11")
+        desktop.rename_profile(root, "  主机 A ")
+        desktop.rename_profile(second, "靠窗 B")
+        self.assertEqual([desktop.profile_alias(p) for p in desktop.profiles(second)], ["主机 A", "靠窗 B"])
+        self.assertEqual((root / "连续采集.json").read_text(), original)
+        self.assertEqual(desktop.profile_host(second), "192.168.5.11")
+        for value in ("a\nb", "A" * 25, "a\u202eb"):
+            with self.assertRaises(ValueError):
+                desktop.rename_profile(second, value)
+        self.assertEqual(desktop.profile_alias(second), "靠窗 B")
+        desktop.rename_profile(second, " ")
+        self.assertEqual(desktop.profile_alias(second), "")
+        self.assertEqual(desktop.profile_alias(root), "主机 A")
+
+
+@unittest.skipUnless(GUI, "install desktop dependencies")
+class StreamTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+        from PySide6.QtWidgets import QApplication
+
+        cls.app = QApplication.instance() or QApplication([])
+        cls.app.setQuitOnLastWindowClosed(False)
+
+    def setUp(self):
+        import io
+        from PIL import Image
+        from a1risk import idle_camera as camera
+
+        self.camera = camera
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        self.live = {"host": "192.168.5.10", "source": bambu_cloud.source("fixture"),
+                     "stage": "ready", "report": {"gcode_state": "IDLE"}}
+        (self.root / "连续采集.json").write_text(json.dumps(self.live), encoding="utf8")
+        (self.root / "打印机证书.cer").touch()
+        data = io.BytesIO()
+        Image.new("RGB", (32, 32), "orange").save(data, "JPEG")
+        self.jpeg = data.getvalue()
+        self.status = "IDLE"
+        self.received = threading.Event()
+        self.closed = threading.Event()
+        self.client = Mock()
+        self.client.is_connected.return_value = True
+        self.auth = self.enterContext(patch.object(camera, "credentials", return_value=("fixture", "test", None)))
+
+        def subscribe(host, serial, code, context, dst):
+            self.sink = dst
+            dst.put({"gcode_state": self.status})
+            return self.client
+
+        def stream(host, ctx, code, *, on_stream):
+            sock = Mock()
+            sock.shutdown.side_effect = lambda _: self.closed.set()
+            if on_stream(sock):
+                yield self.jpeg, (32, 32)
+                self.received.set()
+                self.closed.wait(5)
+
+        self.subscribe = self.enterContext(patch.object(camera, "telemetry", side_effect=subscribe))
+        self.pictures = self.enterContext(patch.object(camera.passive, "pictures", side_effect=stream))
+        self.addCleanup(self.closed.set)
+
+    def begin(self, running=True):
+        viewer = self.camera.IdleStream(self.root, running)
+        self.addCleanup(viewer.thread.join, 2)
+        self.addCleanup(viewer.stop)
+        viewer.start()
+        return viewer
+
+    def test_transition_frees_blocked_camera_without_persisting(self):
+        files = set(self.root.iterdir())
+        viewer = self.begin()
+        self.assertTrue(self.received.wait(2))
+        self.assertEqual(viewer.take()[1][0], self.jpeg)
+        self.assertIsNone(viewer.take()[1])
+        self.sink.put({"gcode_state": "PREPARE"})
+        self.assertTrue(self.closed.wait(0.5))
+        viewer.thread.join(2)
+        self.assertFalse(viewer.thread.is_alive())
+        self.assertTrue(viewer.take()[2])
+        self.client.disconnect.assert_called_once()
+        self.assertEqual(files, set(self.root.iterdir()))
+
+    def test_do_not_open_for_active_cloud_wrong_identity_or_unknown(self):
+        for state in ("PREPARE", "RUNNING", "PAUSE", "SLICING", "UNKNOWN"):
+            self.status = state
+            self.assertTrue(self.begin().done.wait(2))
+        self.auth.return_value = ("other", "test", None)
+        self.status = "IDLE"
+        self.assertTrue(self.begin().done.wait(2))
+        self.auth.reset_mock()
+        (self.root / bambu_cloud.SESSION).touch()
+        self.assertTrue(self.begin().done.wait(2))
+        self.auth.assert_not_called()
+        self.pictures.assert_not_called()
+
+    def test_privacy_change_stops_camera_and_clears_pending_image(self):
+        viewer = self.begin()
+        self.assertTrue(self.received.wait(2))
+        privacy.pause(self.root)
+        self.assertTrue(self.closed.wait(2))
+        self.assertIsNone(viewer.take()[1])
+        self.assertTrue(privacy.paused(self.root))
+
+    def test_view_only_does_not_resume_recording_and_disconnect_stops(self):
+        privacy.pause(self.root)
+        viewer = self.begin(running=False)
+        self.assertTrue(self.received.wait(2))
+        self.client.on_disconnect()
+        self.assertTrue(self.closed.wait(1))
+        self.assertTrue(privacy.paused(self.root))
+        self.assertIsNone(viewer.take()[1])
+
+    def test_viewer_toggle_and_per_device_lock(self):
+        from PySide6.QtWidgets import QWidget, QPushButton, QMessageBox
+        from PySide6.QtTest import QTest
+        from a1risk.camera_ui import Cameras
+
+        parent = QWidget()
+        btn = QPushButton(parent)
+        self.addCleanup(parent.deleteLater)
+        cameras = Cameras(parent)
+        self.addCleanup(cameras.close_all)
+        cameras.update_button(btn, self.root, True)
+        self.assertTrue(btn.isEnabled())
+        cameras.toggle(parent, self.root, True)
+        view = cameras.windows[self.root]
+        self.assertTrue(self.received.wait(2))
+        QTest.qWait(200)
+        self.assertIsNotNone(view.pix)
+        cameras.update_button(btn, self.root, True)
+        self.assertTrue(btn.isChecked())
+        with patch.object(QMessageBox, "information") as message:
+            Cameras(parent).toggle(parent, self.root, True)
+            message.assert_called_once()
+        self.assertEqual(self.pictures.call_count, 1)
+        cameras.toggle(parent, self.root, True)
+        self.assertTrue(self.closed.wait(1))
+        self.assertNotIn(self.root, cameras.windows)
+        self.assertFalse((self.root / "空闲相机.lock").exists())
+        (self.root / "连续采集.json").write_text(json.dumps(dict(self.live, stage="printing")))
+        cameras.update_button(btn, self.root, True)
+        self.assertFalse(btn.isEnabled())
+        self.assertFalse(btn.isChecked())
+
+    def test_fleet_dialog_renames_selected_profile(self):
+        from PySide6.QtCore import QTimer
+        from PySide6.QtWidgets import QMainWindow, QPushButton, QListWidget, QLineEdit
+        from a1risk.camera_ui import Cameras
+        from a1risk.fleet_ui import manage
+
+        other = desktop.new_profile(self.root, "192.168.5.11")
+        window = QMainWindow()
+        window.root = self.root
+        window.cameras = Cameras(window)
+        self.addCleanup(window.deleteLater)
+        observed = []
+
+        def press(dlg, text):
+            next(btn for btn in dlg.findChildren(QPushButton) if btn.text() == text).click()
+
+        def edit():
+            dlg = self.app.activeModalWidget()
+            dlg.findChild(QLineEdit).setText("第二台")
+            press(dlg, "保存名称")
+
+        def choose():
+            dlg = self.app.activeModalWidget()
+            try:
+                listing = dlg.findChild(QListWidget)
+                listing.setCurrentRow(1)
+                QTimer.singleShot(0, edit)
+                press(dlg, "重命名")
+                observed.append(listing.currentItem().text())
+            finally:
+                dlg.reject()
+
+        rows = [(self.root, self.live["host"], True, "ready", 0, False),
+                (other, "192.168.5.11", True, "printing", 30, False)]
+        with patch.object(desktop, "discover", return_value={"fleet": rows}):
+            QTimer.singleShot(0, choose)
+            manage(window)
+        self.assertIn("第二台", observed[0])
+        self.assertEqual(desktop.profile_alias(other), "第二台")
+        self.assertFalse(desktop.profile_alias(self.root))

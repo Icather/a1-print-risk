@@ -43,6 +43,7 @@ from . import dashboard, desktop, manual_slice, privacy, updates
 from .annotation_ui import Review, overlay
 from .annotations import ISSUES, stroke_key
 from .bambu_ui import Account
+from .camera_ui import Cameras
 from .contributions import FINISHED, MAX_BYTES, canonical, init, validate
 from .desktop_ui import STYLE, Form, artwork, button, card, label, layout
 from .fleet_ui import manage
@@ -190,9 +191,8 @@ class Window(QMainWindow):
         self.refreshing, self.busy, self.exiting = False, False, False
         self.result = Result(self)
         self.result.ready.connect(self.completed)
-        self.setWindowTitle(
-            NAME + "  ·  便携版  ·  " + (desktop.profile_host(root) or "主库")
-        )
+        self.cameras = Cameras(self)
+        self.update_identity()
         self.setWindowIcon(QIcon(artwork(True)))
         self.setMinimumSize(840, 570)
         bounds = self.screen().availableGeometry()
@@ -236,6 +236,9 @@ class Window(QMainWindow):
         body.addLayout(bottom)
         self.status = label(bottom, "正在打开样本库…", "muted", stretch=1)
         self.sync = label(bottom, "", "muted")
+        self.stream_btn = button(bottom, "开启串流", self.toggle_stream, "link")
+        self.stream_btn.hide()
+        self.cameras.changed.connect(self.update_stream_button)
         self.upgrade = button(bottom, "独立升级", self.upgrade_dialog, "link")
         self.upgrade.setToolTip("只升级界面，进行中的采集与录像归档不受影响")
         self.connect_btn = button(bottom, "连接打印机", self.pair, "link")
@@ -253,6 +256,35 @@ class Window(QMainWindow):
         self.ticker.start(15000)
         base.setEnabled(False)
         self.refresh()
+
+    def update_identity(self):
+        self.alias = desktop.profile_alias(self.root)
+        self.setWindowTitle(
+            NAME + "  ·  便携版  ·  " + (self.alias or desktop.profile_host(self.root) or "主库")
+        )
+        if self.info:
+            rec = self.info["recorder"]
+            running = rec["running"]
+            name = self.alias or rec["host"] or "当前设备"
+            self.tray_record.setText(
+                ("停止记录" if running else "开启记录") + " · " + name.replace("&", "&&")
+            )
+            self.tray.setToolTip(self.windowTitle() + " · " + self.record_btn.text())
+            short = name if len(name) <= 15 else name[:14] + "…"
+            self.connect_btn.setText(
+                short.replace("&", "&&") if running or rec.get("cloud") else "连接打印机"
+            )
+            self.connect_btn.setToolTip(" · ".join(filter(None, (self.alias, rec.get("host")))))
+
+    def update_stream_button(self):
+        if self.info:
+            self.cameras.update_button(
+                self.stream_btn, self.root, self.info["recorder"]["running"], hide=True
+            )
+
+    def toggle_stream(self):
+        if self.info:
+            self.cameras.toggle(self, self.root, self.info["recorder"]["running"])
 
     def switch(self, predicting):
         self.review_tab.setChecked(not predicting)
@@ -400,6 +432,7 @@ class Window(QMainWindow):
             self.restore()
 
     def closeEvent(self, event):
+        self.cameras.close_all()
         if self.exiting:
             self.tray.hide()
             event.accept()
@@ -573,15 +606,8 @@ class Window(QMainWindow):
         )
         self.record_btn.setEnabled(not stopping)
         self.tray_record.setEnabled(not stopping)
-        self.tray_record.setText(
-            ("停止记录" if running else "开启记录")
-            + " · "
-            + (rec["host"] or "当前设备")
-        )
-        self.tray.setToolTip(self.windowTitle() + " · " + self.record_btn.text())
-        self.connect_btn.setText(
-            rec["host"] if running or rec.get("cloud") else "连接打印机"
-        )
+        self.update_identity()
+        self.update_stream_button()
         self.sync.setText(
             "自动同步已暂停"
             if rec.get("paused") and info["auto"]
@@ -854,6 +880,8 @@ class Window(QMainWindow):
     def toggle_recording(self):
         if not self.info:
             return
+        if self.root in self.cameras.windows:
+            self.cameras.windows[self.root].close()
         running = self.info["recorder"]["running"]
         self.record_btn.setChecked(running)
         if running:

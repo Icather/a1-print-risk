@@ -98,7 +98,7 @@ def button(box, text, callback, style="", stretch=0):
 class Form(QDialog):
     """Dialogs collect inputs locally. Callers dispatch work only on acceptance."""
 
-    def __init__(self, parent, title):
+    def __init__(self, parent, title, *, cancel="取消"):
         super().__init__(parent)
         self.finished.connect(self.deleteLater)
         self.setWindowTitle("a1炸单检测套件")
@@ -110,7 +110,7 @@ class Form(QDialog):
         root.addLayout(self.body)
         root.addLayout(self.actions)
         self.actions.addStretch()
-        button(self.actions, "取消", self.reject)
+        button(self.actions, cancel, self.reject)
 
     def note(self, text):
         return label(self.body, text, "muted", True)
