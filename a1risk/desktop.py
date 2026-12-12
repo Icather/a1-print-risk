@@ -15,7 +15,7 @@ import time
 from contextlib import contextmanager
 from pathlib import Path
 
-from . import bambu_cloud, privacy
+from . import bambu_cloud, privacy, updates
 from .local_printer import credentials, telemetry
 from .pair import target
 from .store import open_store
@@ -100,7 +100,10 @@ def check_identity(root, host, serial):
         if p == root:
             if live.get("source", source) != source:
                 raise ValueError("地址对应的设备已变化，无法写入原有样本库")
-        elif live.get("source") == source or (live.get("host") or profile_host(p)) == host:
+        elif (
+            live.get("source") == source
+            or (live.get("host") or profile_host(p)) == host
+        ):
             raise ValueError("这台打印机已绑定其他样本库")
 
 
@@ -111,6 +114,7 @@ def discover(root, *, fleet=False):
     hosts = set()
     ca = None
     workers = set()
+    recorder_version = ""
     active_ca = None
     for p in psutil.process_iter(["name", "exe"]):
         try:
@@ -127,29 +131,50 @@ def discover(root, *, fleet=False):
             if (
                 name in ("a1打印贡献中心.exe", "a1炸单检测套件.exe")
                 or name.startswith("python")
-                or (getattr(sys, "frozen", False) and name == Path(sys.executable).name.lower())
+                or (
+                    getattr(sys, "frozen", False)
+                    and name == Path(sys.executable).name.lower()
+                )
             ):
                 cmd = p.cmdline()
                 if "--live" in cmd and any(
                     arg in cmd
-                    for arg in ("a1risk.acceptance", "--record", "--cloud-record", "a1risk.bambu_cloud")
+                    for arg in (
+                        "a1risk.acceptance",
+                        "--record",
+                        "--cloud-record",
+                        "a1risk.bambu_cloud",
+                    )
                 ):
-                    data = cmd[cmd.index("--data") + 1] if "--data" in cmd else "运行数据"
+                    data = (
+                        cmd[cmd.index("--data") + 1] if "--data" in cmd else "运行数据"
+                    )
                     worker_root = (Path(p.cwd()) / data).resolve()
                     workers.add(worker_root)
+                    if worker_root == root.resolve() and p.info.get("exe"):
+                        recorder_version = updates.version_of(p.info["exe"])
                     if worker_root == home(root) and "--ca" in cmd:
-                        active_ca = (Path(p.cwd()) / cmd[cmd.index("--ca") + 1]).resolve()
+                        active_ca = (
+                            Path(p.cwd()) / cmd[cmd.index("--ca") + 1]
+                        ).resolve()
         except (psutil.Error, OSError, ValueError, IndexError):
             continue
     if not ca or not ca.is_file():
-        ca = Path(os.getenv("PROGRAMFILES", "")) / "Bambu Studio/resources/cert/printer.cer"
+        ca = (
+            Path(os.getenv("PROGRAMFILES", ""))
+            / "Bambu Studio/resources/cert/printer.cer"
+        )
     if not ca.is_file() and active_ca and active_ca.is_file():
         ca = active_ca
     for cached in (root / "打印机证书.cer", home(root) / "打印机证书.cer"):
         if cached.is_file():
             ca = cached
             break
-    host = live.get("host") or profile_host(root) or (next(iter(hosts)) if len(hosts) == 1 else "")
+    host = (
+        live.get("host")
+        or profile_host(root)
+        or (next(iter(hosts)) if len(hosts) == 1 else "")
+    )
     cloud = (root / bambu_cloud.SESSION).is_file()
     if cloud:
         host = live.get("cloud_label", "云端 A1")
@@ -158,6 +183,7 @@ def discover(root, *, fleet=False):
         "choices": sorted(hosts),
         "ca": str(ca) if ca.is_file() else "",
         "running": root.resolve() in workers,
+        "recorder_version": recorder_version,
         "cloud": cloud,
         "paused": privacy.paused(root),
         "video_enabled": live.get("video_enabled", True) and not cloud,
@@ -172,7 +198,11 @@ def discover(root, *, fleet=False):
         result["fleet"] = []
         for path in profiles(root):
             data = state(path)
-            name = data.get("cloud_label") if (path / bambu_cloud.SESSION).exists() else data.get("host")
+            name = (
+                data.get("cloud_label")
+                if (path / bambu_cloud.SESSION).exists()
+                else data.get("host")
+            )
             result["fleet"].append(
                 (
                     path,
@@ -201,7 +231,9 @@ def start(root, host, code, *, certificate="", watch=True, video=True):
             raise ValueError("当前库已绑定另一台打印机，请从多机管理添加")
         cert = certificate or info["ca"]
         if not cert:
-            raise ValueError("请选择受信任的打印机 CA 证书，或打开 Bambu Studio 自动查找")
+            raise ValueError(
+                "请选择受信任的打印机 CA 证书，或打开 Bambu Studio 自动查找"
+            )
         from cryptography import x509
         from cryptography.hazmat.primitives.serialization import Encoding
 
@@ -260,7 +292,7 @@ def start(root, host, code, *, certificate="", watch=True, video=True):
         # A migrated library may reference another computer's Studio spool.
         if not Path(folder).is_dir():
             folder = str(Path(tempfile.gettempdir()) / "bamboo_model")
-        cmd = [sys.executable]
+        cmd = [updates.recorder_executable()]
         if getattr(sys, "frozen", False):
             cmd.append("--record")
         else:
@@ -286,8 +318,14 @@ def start_cloud(root):
         if discover(root)["running"]:
             raise ValueError("此设备已有记录进程")
         bambu_cloud.credentials(root)
-        args = ["--cloud-record"] if getattr(sys, "frozen", False) else ["-m", "a1risk.bambu_cloud"]
-        return launch(root, [sys.executable, *args, "--live", "--data", str(root)])
+        args = (
+            ["--cloud-record"]
+            if getattr(sys, "frozen", False)
+            else ["-m", "a1risk.bambu_cloud"]
+        )
+        return launch(
+            root, [updates.recorder_executable(), *args, "--live", "--data", str(root)]
+        )
 
 
 def launch(root, cmd):

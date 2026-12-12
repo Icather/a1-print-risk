@@ -1,4 +1,7 @@
-"""Structured visual evidence. A video position is never interpreted as a print layer."""
+"""Local 3D evidence and backwards-compatible video annotation validation."""
+
+import math
+import re
 
 ISSUES = {
     "spaghetti": "炒面",
@@ -21,7 +24,47 @@ ISSUES = {
 FRAME_PCT = (12, 35, 60, 82, 95)
 MAX_STROKES = 64
 MAX_POINTS = 2048
+MAX_MARKS = 128
+MAX_DABS = 8192
 SCALE = 10000
+
+
+def validate_model(value):
+    def require(condition):
+        if not condition:
+            raise ValueError("三维标注无效，请检查模型、层号和笔迹")
+
+    require(isinstance(value, dict) and set(value) == {"ref", "strokes"})
+    ref = value["ref"]
+    require(isinstance(ref, dict) and set(ref) == {"blob", "plate", "kind"})
+    require(isinstance(ref["blob"], str) and re.fullmatch(r"[a-f0-9]{64}", ref["blob"]))
+    require(ref["kind"] in ("stl", "3mf", "gcode"))
+    require(type(ref["plate"]) is int and 1 <= ref["plate"] <= 50000)
+    marks = value["strokes"]
+    require(isinstance(marks, list) and len(marks) <= MAX_MARKS)
+    count = 0
+    for s in marks:
+        require(isinstance(s, dict) and set(s) == {"layer", "diameter", "points"})
+        layer = s["layer"]
+        require(
+            layer is None
+            if ref["kind"] == "stl"
+            else type(layer) is int and 1 <= layer <= 50000
+        )
+        require(type(s["diameter"]) in (float, int) and 0.1 <= s["diameter"] <= 20)
+        require(isinstance(s["points"], list) and len(s["points"]) > 0)
+        count += len(s["points"])
+        require(count <= MAX_DABS)
+        for p in s["points"]:
+            require(
+                isinstance(p, list)
+                and len(p) == 3
+                and all(
+                    type(v) in (int, float) and abs(v) <= 1e5 and math.isfinite(v)
+                    for v in p
+                )
+            )
+    return value
 
 
 def stroke_key(stroke):
@@ -41,7 +84,10 @@ def validate_annotation(value, layers, has_video, *, frame_count=0):
     require(all(isinstance(k, str) and k in ISSUES for k in issues))
     require(len(set(issues)) == len(issues))
     layer = value["layer"]
-    require(layer is None or (type(layer) is int and 1 <= layer <= min(layers or 50000, 50000)))
+    require(
+        layer is None
+        or (type(layer) is int and 1 <= layer <= min(layers or 50000, 50000))
+    )
     regions = value["regions"]
     require(isinstance(regions, list) and len(regions) <= MAX_STROKES)
     require(not regions or has_video)
@@ -50,10 +96,15 @@ def validate_annotation(value, layers, has_video, *, frame_count=0):
         require(isinstance(stroke, dict))
         if "frame_index" in stroke:
             require(set(stroke) == {"frame_index", "width", "points"})
-            require(type(stroke["frame_index"]) is int and 0 <= stroke["frame_index"] < frame_count)
+            require(
+                type(stroke["frame_index"]) is int
+                and 0 <= stroke["frame_index"] < frame_count
+            )
         else:
             require(set(stroke) == {"frame_pct", "width", "points"})
-            require(type(stroke["frame_pct"]) is int and stroke["frame_pct"] in FRAME_PCT)
+            require(
+                type(stroke["frame_pct"]) is int and stroke["frame_pct"] in FRAME_PCT
+            )
         require(type(stroke["width"]) is int and 10 <= stroke["width"] <= 1500)
         points = stroke["points"]
         require(isinstance(points, list) and 0 < len(points) <= MAX_POINTS)

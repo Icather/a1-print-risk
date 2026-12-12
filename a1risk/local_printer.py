@@ -101,6 +101,12 @@ class Storage(ftplib.FTP_TLS):
         return digest
 
 
+def request_status(client, serial):
+    """Request the same read-only status snapshot used on initial subscription."""
+    if client.is_connected():
+        client.publish(f"device/{serial}/request", json.dumps({"pushing": {"sequence_id": "0", "command": "pushall"}}))
+
+
 def telemetry(host, serial, code, ctx, events):
     import paho.mqtt.client as mqtt
     client = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2)
@@ -116,7 +122,7 @@ def telemetry(host, serial, code, ctx, events):
         if any(reason.is_failure for reason in reasons):
             events.put({"connection": "状态订阅被拒绝"})
             return
-        c.publish(f"device/{serial}/request", json.dumps({"pushing": {"sequence_id": "0", "command": "pushall"}}))
+        request_status(c, serial)
     def received(c, data, message):
         try:
             report = json.loads(message.payload).get("print", {})

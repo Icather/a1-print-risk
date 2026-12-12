@@ -14,7 +14,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 from . import desktop, privacy
-from .annotations import FRAME_PCT, validate_annotation
+from .annotations import FRAME_PCT, validate_annotation, validate_model
 from .baseline import evaluate, reference_groups
 from .contributions import (
     FINISHED,
@@ -80,6 +80,7 @@ def public_row(row):
         "reason": reason if reason in REASONS else None,
         "annotation": evidence.get("annotation") if current else None,
         "onset_frame": evidence.get("onset_frame") if current else None,
+        "model_strokes": len((evidence.get("model_marks") or {}).get("strokes", [])) if current else 0,
         "share_annotation": bool(current and evidence.get("share_annotation")),
         "excluded": bool(row["excluded"]),
         "usable": bool(payload),
@@ -262,6 +263,13 @@ def api(store, action, data):
                             raise ValueError("首次出现画面与层号不一致，请重新定位。")
                         evidence["onset_frame"] = onset
                     evidence["annotation"] = note
+                    if data.get("model_marks") is not None:
+                        marks = validate_model(data["model_marks"])
+                        if not store.object_path(marks["ref"]["blob"]).is_file():
+                            raise ValueError("标注所用模型已丢失，请重新选择")
+                        evidence["model_marks"] = marks
+                    elif "model_marks" not in data and public_row(row)["model_strokes"]:
+                        evidence["model_marks"] = json.loads(row["evidence"])["model_marks"]
                     evidence["share_annotation"] = data.get("share_annotation") is True
                     evidence["reason"] = (
                         (note["issues"] or ["other"])[0] if label == "visible_failure" else None

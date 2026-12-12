@@ -1,6 +1,7 @@
 """Reproducible Windows folder layout. Never zip an existing user's directory."""
 
 import hashlib
+import json
 import shutil
 import subprocess
 import sys
@@ -57,6 +58,9 @@ def notices(dest):
         "shiboken6",
         "av",
         "pillow",
+        "numpy",
+        "moderngl",
+        "glcontext",
         "psutil",
         "paho-mqtt",
         "pywin32",
@@ -133,6 +137,10 @@ def build():
                 "a1risk/web:a1risk/web",
                 "--collect-all",
                 "av",
+                "--collect-all",
+                "glcontext",
+                "--hidden-import",
+                "_moderngl",
                 "--hidden-import",
                 "PIL.Image",
                 "--hidden-import",
@@ -159,6 +167,9 @@ def build():
         (folder / "使用说明.txt").write_text(
             (ROOT / "便携版使用说明.txt").read_text(encoding="utf-8"), encoding="utf-8-sig"
         )
+        from a1risk.updates import MANIFEST, manifest
+
+        (folder / MANIFEST).write_text(json.dumps(manifest(folder,VERSION),ensure_ascii=False), encoding="utf-8")
         with zipfile.ZipFile(stage / archive.name, "w", compression=zipfile.ZIP_DEFLATED) as output:
             for file in sorted(folder.rglob("*")):
                 if file.is_file():
@@ -169,6 +180,7 @@ def build():
                         ".a1data",
                         ".mp4",
                         ".3mf",
+                        ".stl",
                         ".gcode",
                         ".avi",
                         ".log",

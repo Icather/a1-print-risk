@@ -39,7 +39,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from . import dashboard, desktop, manual_slice, privacy
+from . import dashboard, desktop, manual_slice, privacy, updates
 from .annotation_ui import Review, overlay
 from .annotations import ISSUES, stroke_key
 from .bambu_ui import Account
@@ -53,7 +53,11 @@ from .replay_ui import Replay, clip_for_row
 from .store import open_store
 
 NAME = "a1炸单检测套件"
-LABELS = {"visibly_complete": "外观完成", "visible_failure": "炸单", "unknown": "无法判断"}
+LABELS = {
+    "visibly_complete": "外观完成",
+    "visible_failure": "炸单",
+    "unknown": "无法判断",
+}
 STATES = {
     "printing": "打印中",
     "completed": "设备已完成",
@@ -66,7 +70,7 @@ STATES = {
 
 def default_root():
     if getattr(sys, "frozen", False):
-        return Path(sys.executable).resolve().parent / "运行数据"
+        return updates.suite_home() / "运行数据"
     return Path("运行数据").resolve()
 
 
@@ -122,7 +126,9 @@ def description(row):
 
 def confirm(parent, text):
     return (
-        QMessageBox.question(parent, NAME, text, QMessageBox.Yes | QMessageBox.No, QMessageBox.No)
+        QMessageBox.question(
+            parent, NAME, text, QMessageBox.Yes | QMessageBox.No, QMessageBox.No
+        )
         == QMessageBox.Yes
     )
 
@@ -141,6 +147,13 @@ class Operation(QRunnable):
 
     def run(self):
         try:
+            if self.action == "upgrade_ui":
+                target = updates.stage(
+                    self.params["path"], updates.suite_home(), updates.version_of()
+                )
+                updates.launch_update(target, self.root)
+                self.result.ready.emit(self.callback, True, "")
+                return
             with open_store(self.root) as store:
                 if self.action == "forecast":
                     value = forecast(store, self.params["path"])
@@ -175,7 +188,9 @@ class Window(QMainWindow):
         self.refreshing, self.busy, self.exiting = False, False, False
         self.result = Result(self)
         self.result.ready.connect(self.completed)
-        self.setWindowTitle(NAME + "  ·  便携版  ·  " + (desktop.profile_host(root) or "主库"))
+        self.setWindowTitle(
+            NAME + "  ·  便携版  ·  " + (desktop.profile_host(root) or "主库")
+        )
         self.setWindowIcon(QIcon(artwork(True)))
         self.setMinimumSize(840, 570)
         bounds = self.screen().availableGeometry()
@@ -219,10 +234,14 @@ class Window(QMainWindow):
         body.addLayout(bottom)
         self.status = label(bottom, "正在打开样本库…", "muted", stretch=1)
         self.sync = label(bottom, "", "muted")
+        self.upgrade = button(bottom, "独立升级", self.upgrade_dialog, "link")
+        self.upgrade.setToolTip("只升级界面，进行中的采集与录像归档不受影响")
         self.connect_btn = button(bottom, "连接打印机", self.pair, "link")
         button(bottom, "接收库", self.pool, "link")
         button(bottom, "同步设置", self.settings, "link")
-        button(bottom, "打开数据目录", self.open_root, "link").setToolTip(str(self.root))
+        button(bottom, "打开数据目录", self.open_root, "link").setToolTip(
+            str(self.root)
+        )
         self.make_tray()
         self.poll = QTimer(self)
         self.poll.timeout.connect(self.poll_reopen)
@@ -264,7 +283,9 @@ class Window(QMainWindow):
         left.addStretch()
         art = label(intro, "", stretch=4)
         art.setAlignment(Qt.AlignCenter)
-        art.setPixmap(artwork().scaled(540, 452, Qt.KeepAspectRatio, Qt.SmoothTransformation))
+        art.setPixmap(
+            artwork().scaled(540, 452, Qt.KeepAspectRatio, Qt.SmoothTransformation)
+        )
         row = layout(horizontal=True, gap=13)
         main.addLayout(row)
         for title, desc in [
@@ -384,7 +405,9 @@ class Window(QMainWindow):
         )
         if active and self.tray.isVisible():
             self.hide()
-            self.tray.showMessage(NAME, "已收至托盘，后台任务继续运行。右键图标可退出。")
+            self.tray.showMessage(
+                NAME, "已收至托盘，后台任务继续运行。右键图标可退出。"
+            )
         else:
             self.exit_app()
 
@@ -408,6 +431,80 @@ class Window(QMainWindow):
 
     def open_root(self):
         QDesktopServices.openUrl(QUrl.fromLocalFile(str(self.root)))
+
+    def upgrade_dialog(self):
+        rec = (self.info or {}).get("recorder", {})
+        home = updates.suite_home()
+        current = updates.version_of()
+        active = rec.get("recorder_version") or (
+            "运行中" if rec.get("running") else "未运行"
+        )
+        frozen = getattr(sys, "frozen", False)
+        dlg = Form(self, "独立升级  ·  只切换界面，不停录")
+        dlg.setFixedWidth(560)
+        label(dlg.body, f"桌面界面  {current}       独立采集器  {active}", "accent")
+        dlg.note(
+            "打印和录像归档期间也可以升级界面。当前采集器继续运行，新界面自动接回原样本库。请保留原程序目录，勿覆盖安装。"
+        )
+        label(dlg.body, "一　仅升级桌面界面", "brand")
+        dlg.note(
+            "从项目发布页下载可信的 Windows ZIP，无需解压。建议将同名 .sha256 校验文件一同下载。请继续使用原快捷方式。"
+        )
+
+        def install():
+            path, _ = QFileDialog.getOpenFileName(
+                dlg, "选择新版便携包", "", "便携版 ZIP (*.zip)"
+            )
+            if not path:
+                return
+            if not confirm(
+                dlg,
+                f"仅安装并切换桌面界面？\n\n{Path(path).name}\n\n请确认来自可信发布者。文件清单只校验完整性，不能验证发布者身份。后台记录将继续。",
+            ):
+                return
+            dlg.accept()
+            self.dispatch(
+                "upgrade_ui",
+                {"path": path},
+                self.close_for_upgrade,
+                "正在核对并安装新界面，后台采集不变…",
+            )
+
+        button(dlg.body, "选择新版 ZIP，仅升级界面", install, "primary").setEnabled(
+            frozen
+        )
+        label(dlg.body, "二　采集器单独选择版本", "brand")
+        try:
+            planned = updates.version_of(updates.recorder_executable())
+        except ValueError:
+            planned = "待检查"
+        dlg.note(
+            f"下次启动采集器时使用 {planned}。此选择适用于这份便携版下的各台设备。已运行的进程不会热切换。请等空闲后再手动重启记录。"
+        )
+
+        def schedule():
+            try:
+                updates.select(home, updates.WORKER, Path(sys.executable))
+            except (OSError, ValueError) as exc:
+                QMessageBox.warning(dlg, NAME, str(exc))
+                return
+            QMessageBox.information(
+                dlg, NAME, "已设置下次启动版本。当前运行的采集器未变更。"
+            )
+            dlg.accept()
+
+        button(dlg.body, f"下次启动采集器时使用 {current}", schedule).setEnabled(
+            frozen and current != planned
+        )
+        button(dlg.actions, "关闭", dlg.reject)
+        dlg.exec()
+
+    def close_for_upgrade(self, ready):
+        if ready:
+            self.exiting = True
+            self.replay.reset()
+            self.close()
+            QApplication.quit()
 
     def dispatch(self, action, params, callback, wait=""):
         if wait:
@@ -451,18 +548,32 @@ class Window(QMainWindow):
             self.status.setText("本地处理  ·  原始切片与录像留在本机")
         rec, records = info["recorder"], info["records"]
         running = rec["running"]
-        if running and rec.get("stage") == "printing" and rec.get("camera_status") and not self.busy:
-            self.status.setText(f"{rec['camera_status']}  ·  已保留 {rec['camera_frames']} 帧")
+        self.upgrade.setText("升级界面 · 不停录" if running else "独立升级")
+        if (
+            running
+            and rec.get("stage") == "printing"
+            and rec.get("camera_status")
+            and not self.busy
+        ):
+            self.status.setText(
+                f"{rec['camera_status']}  ·  已保留 {rec['camera_frames']} 帧"
+            )
         stopping = running and rec.get("paused")
         self.record_btn.setChecked(running)
-        self.record_btn.setText("正在停止…" if stopping else "● 记录已开" if running else "○ 记录已关")
+        self.record_btn.setText(
+            "正在停止…" if stopping else "● 记录已开" if running else "○ 记录已关"
+        )
         self.record_btn.setEnabled(not stopping)
         self.tray_record.setEnabled(not stopping)
         self.tray_record.setText(
-            ("停止记录" if running else "开启记录") + " · " + (rec["host"] or "当前设备")
+            ("停止记录" if running else "开启记录")
+            + " · "
+            + (rec["host"] or "当前设备")
         )
         self.tray.setToolTip(self.windowTitle() + " · " + self.record_btn.text())
-        self.connect_btn.setText(rec["host"] if running or rec.get("cloud") else "连接打印机")
+        self.connect_btn.setText(
+            rec["host"] if running or rec.get("cloud") else "连接打印机"
+        )
         self.sync.setText(
             "自动同步已暂停"
             if rec.get("paused") and info["auto"]
@@ -485,7 +596,11 @@ class Window(QMainWindow):
                 else "可用局域网或拓竹账号接入 A1。录像可选，无录像时请本人核对实物并确认反馈准确。"
             )
             self.start.setText(
-                "查看采集状态" if running else "开启云端记录" if rec.get("cloud") else "连接 A1"
+                "查看采集状态"
+                if running
+                else "开启云端记录"
+                if rec.get("cloud")
+                else "连接 A1"
             )
             return
         n = sum(self.eligible(r) for r in records)
@@ -515,7 +630,9 @@ class Window(QMainWindow):
             status = "已排除" if row["excluded"] else row["status"]
             if row["annotation"] and not row["excluded"]:
                 status = "炸单" if row["label"] == "visible_failure" else "成品有瑕疵"
-            self.jobs.addItem(f"{local_time(row['day'])}    {status}\n{description(row)}")
+            self.jobs.addItem(
+                f"{local_time(row['day'])}    {status}\n{description(row)}"
+            )
             self.jobs.item(self.jobs.count() - 1).setToolTip(description(row))
         self.jobs.setCurrentRow(pos)
         self.jobs.blockSignals(False)
@@ -527,7 +644,9 @@ class Window(QMainWindow):
             btn.setChecked(bool(r and r["label"] == key))
             btn.setEnabled(bool(r and r["state"] in FINISHED))
         self.exclude.setEnabled(bool(r))
-        self.attach_btn.setVisible(bool(r and r["state"] in FINISHED and not r["has_slice"]))
+        self.attach_btn.setVisible(
+            bool(r and r["state"] in FINISHED and not r["has_slice"])
+        )
         self.annotate.setEnabled(bool(r and r["state"] in FINISHED))
         self.exclude.setText("恢复贡献" if r and r["excluded"] else "排除此单")
         self.title.setText(description(r) if r else "此筛选下暂无记录")
@@ -554,7 +673,9 @@ class Window(QMainWindow):
                 if note["layer"]:
                     verdict += f"  ·  第 {note['layer']} 层"
                 if note["regions"]:
-                    verdict += f"  ·  已涂绘 {len({stroke_key(s) for s in note['regions']})} 帧"
+                    verdict += f"  ·  旧视频标记 {len({stroke_key(s) for s in note['regions']})} 帧"
+                if r.get("model_strokes"):
+                    verdict += f"  ·  三维标注 {r['model_strokes']} 笔"
                 if r["excluded"]:
                     verdict = "已排除  ·  " + verdict
             elif r["reason"]:
@@ -582,8 +703,11 @@ class Window(QMainWindow):
         self.photo.setText("正在打开本地录像…")
         self.choices["visible_failure"].setEnabled(False)
         self.annotate.setEnabled(False)
-        self.dispatch("frames", {"id": r["id"], "version": r["version"]},
-                      lambda result, err: self.frames_ready(key, result, err))
+        self.dispatch(
+            "frames",
+            {"id": r["id"], "version": r["version"]},
+            lambda result, err: self.frames_ready(key, result, err),
+        )
 
     def frames_ready(self, key, result, error):
         if key != self.frame_key:
@@ -605,7 +729,10 @@ class Window(QMainWindow):
             onset = self.row.get("onset_frame")
             regions = (self.row.get("annotation") or {}).get("regions", [])
             if onset is None:
-                onset = next((s["frame_index"] for s in reversed(regions) if "frame_index" in s), 0)
+                onset = next(
+                    (s["frame_index"] for s in reversed(regions) if "frame_index" in s),
+                    0,
+                )
             try:
                 self.replay.load(result["clip"], onset)
                 return
@@ -614,7 +741,11 @@ class Window(QMainWindow):
                 error = "录像无法解码或帧索引不匹配。请核对本地文件。"
         if self.frames:
             last = next(
-                (stroke_key(s) for s in reversed(regions) if stroke_key(s) in self.frames),
+                (
+                    stroke_key(s)
+                    for s in reversed(regions)
+                    if stroke_key(s) in self.frames
+                ),
                 max(self.frames),
             )
             self.show_frame(list(self.frames).index(last))
@@ -643,7 +774,9 @@ class Window(QMainWindow):
         if getattr(self, "picture", None):
             self.photo.setPixmap(
                 self.picture.scaled(
-                    self.photo.contentsRect().size(), Qt.KeepAspectRatio, Qt.SmoothTransformation
+                    self.photo.contentsRect().size(),
+                    Qt.KeepAspectRatio,
+                    Qt.SmoothTransformation,
                 )
             )
 
@@ -671,7 +804,8 @@ class Window(QMainWindow):
                 self, "核对实际打印盘号", Path(path).name, list(options), 0, False
             )
             if not ok or not confirm(
-                self, f"确认此文件的「{title}」就是所选记录实际打印的切片？将保存在本机并用于预测。"
+                self,
+                f"确认此文件的「{title}」就是所选记录实际打印的切片？将保存在本机并用于预测。",
             ):
                 return
             plate = options[title]
@@ -700,7 +834,9 @@ class Window(QMainWindow):
                 privacy.pause(self.root)
             except OSError:
                 QMessageBox.warning(
-                    self, NAME, "无法写入停止标记，请检查数据目录权限，当前记录可能仍在运行。"
+                    self,
+                    NAME,
+                    "无法写入停止标记，请检查数据目录权限，当前记录可能仍在运行。",
                 )
                 return
             self.record_btn.setText("正在停止…")
@@ -718,7 +854,9 @@ class Window(QMainWindow):
                 self,
                 f"开启 {rec['host']} 的状态记录？仅从现在开始订阅状态，不获取历史、切片或录像。已设置的自动同步将恢复。",
             ):
-                self.dispatch("cloud", {}, lambda _: self.refresh(), "正在连接拓竹云端…")
+                self.dispatch(
+                    "cloud", {}, lambda _: self.refresh(), "正在连接拓竹云端…"
+                )
             return
         if not rec["running"] and desktop.profile_host(self.root).startswith("云端A1-"):
             Account(self).exec()
@@ -732,7 +870,9 @@ class Window(QMainWindow):
                 "pairing": "正在连接",
             }.get(rec["stage"], "正在采集")
             dlg.note(f"{rec['host']}    ·    {stage}")
-            dlg.note("关闭本机记录不会中止打印，不会删除历史。正在归档的附件可能不完整。")
+            dlg.note(
+                "关闭本机记录不会中止打印，不会删除历史。正在归档的附件可能不完整。"
+            )
             if dlg.confirm("停止设备采集"):
                 self.dispatch("stop", {}, self.stopping, "正在通知采集器停止…")
             return
@@ -740,7 +880,11 @@ class Window(QMainWindow):
             "直连需可信的打印机 CA 证书。可用厂商的 printer.cer，或让套件从 Studio 查找。访问码保存在此电脑的 Windows 凭据管理器。"
         )
         host = dlg.field("打印机局域网 IPv4 地址", rec["host"])
-        host.setReadOnly(bool(desktop.profile_host(self.root) or desktop.state(self.root).get("host")))
+        host.setReadOnly(
+            bool(
+                desktop.profile_host(self.root) or desktop.state(self.root).get("host")
+            )
+        )
         if len(rec["choices"]) > 1:
             dlg.note("Studio 已连接的地址：" + "、".join(rec["choices"]))
         code = dlg.field("8 位局域网访问码（本机已配对可留空）", password=True)
@@ -755,9 +899,16 @@ class Window(QMainWindow):
                 cert.setText(path)
 
         button(dlg.body, "选择证书文件…", choose, "link")
-        watch = dlg.toggle("同时监听本机 Studio 切片，辅助匹配打印任务", rec.get("watch", True))
-        video = dlg.toggle("直连相机被动抽帧，无法取帧时尝试归档 SD 卡录像", rec.get("video_enabled", True))
-        dlg.note("换层和同层满 10 秒时保留新画面。仅在本机保存，不改变打印动作。关闭此项后不读取相机或 SD 卡录像。")
+        watch = dlg.toggle(
+            "同时监听本机 Studio 切片，辅助匹配打印任务", rec.get("watch", True)
+        )
+        video = dlg.toggle(
+            "直连相机被动抽帧，无法取帧时尝试归档 SD 卡录像",
+            rec.get("video_enabled", True),
+        )
+        dlg.note(
+            "换层和同层满 10 秒时保留新画面。仅在本机保存，不改变打印动作。关闭此项后不读取相机或 SD 卡录像。"
+        )
         if rec.get("paused"):
             dlg.note("开启记录也会恢复已配置的自动同步和本机视觉任务。")
         if dlg.confirm("验证并开始采集"):
@@ -780,7 +931,11 @@ class Window(QMainWindow):
         QTimer.singleShot(850, self.refresh)
 
     def change_row(self, action, **values):
-        if action == "review" and values.get("label") != "unknown" and not self.row["video"]:
+        if (
+            action == "review"
+            and values.get("label") != "unknown"
+            and not self.row["video"]
+        ):
             row = self.row
             answer = LABELS[values["label"]]
             if not confirm(
@@ -788,7 +943,10 @@ class Window(QMainWindow):
                 f"这盘没有录像。\n\n{local_time(row['day'])}  ·  {answer}\n我已亲自核对本盘实际打印结果，确认反馈及标注准确。\n\n确认保存吗？不确定时请选「无法判断」。",
             ):
                 return
-            if not self.row or (row["id"], row["version"]) != (self.row["id"], self.row["version"]):
+            if not self.row or (row["id"], row["version"]) != (
+                self.row["id"],
+                self.row["version"],
+            ):
                 QMessageBox.warning(self, NAME, "记录已更新，请重新核对。")
                 return
             values["confirmed_without_video"] = True
@@ -809,8 +967,15 @@ class Window(QMainWindow):
         if failed is None:
             failed = current["label"] != "visibly_complete"
         self.replay.pause()
-        dlg = Review(self, current, self.frames, self.active_pct, failed, clip=self.replay.clip,
-                     index=self.replay.wanted or 0)
+        dlg = Review(
+            self,
+            current,
+            self.frames,
+            self.active_pct,
+            failed,
+            clip=self.replay.clip,
+            index=self.replay.wanted or 0,
+        )
         try:
             if dlg.exec() == QDialog.Accepted and dlg.values:
                 if not self.row or (current["id"], current["version"]) != (
@@ -829,7 +994,9 @@ class Window(QMainWindow):
         if label_key == "visible_failure":
             self.edit_annotation(True)
             return
-        if self.row["annotation"] and not confirm(self, "改判将清除当前问题、层数与涂绘。确认继续吗？"):
+        if self.row["annotation"] and not confirm(
+            self, "改判将清除当前问题、层数与三维标注。确认继续吗？"
+        ):
             return
         self.change_row("review", label=label_key)
 
@@ -839,7 +1006,12 @@ class Window(QMainWindow):
         dlg.note("接收方按公钥登记权限。同一公钥可关联本库的历次贡献。")
         key = dlg.field("本库公钥", info["key"])
         key.setReadOnly(True)
-        button(dlg.body, "复制公钥", lambda: QApplication.clipboard().setText(info["key"]), "link")
+        button(
+            dlg.body,
+            "复制公钥",
+            lambda: QApplication.clipboard().setText(info["key"]),
+            "link",
+        )
         url = dlg.field("接收端地址（仅远程 HTTPS 或本机回环）", info["auto"])
         model = dlg.field("本机 Ollama 视觉模型（留空关闭）", info["model"])
         auto = dlg.toggle("每分钟自动发送已复核样本、更正和撤回", bool(info["auto"]))
@@ -873,7 +1045,12 @@ class Window(QMainWindow):
         vision = dlg.toggle("包含视觉模型候选，供单独评估")
         url = dlg.field("接收端地址（留空则保存离线包）")
         if self.info["auto"]:
-            button(dlg.body, "填入同步设置中的地址", lambda: url.setText(self.info["auto"]), "link")
+            button(
+                dlg.body,
+                "填入同步设置中的地址",
+                lambda: url.setText(self.info["auto"]),
+                "link",
+            )
         dlg.note("默认处理全库，含撤回请求。生成离线包后需自行交给维护者。")
         if dlg.confirm("预览字段"):
             params = {
@@ -890,7 +1067,9 @@ class Window(QMainWindow):
 
     def preview(self, params, bundle):
         if not bundle:
-            QMessageBox.information(self, NAME, "暂无可提交的变更。请先复核实打结果，并确认已匹配切片。")
+            QMessageBox.information(
+                self, NAME, "暂无可提交的变更。请先复核实打结果，并确认已匹配切片。"
+            )
             return
         dest = params["url"]
         dlg = Form(self, "确认贡献内容")
@@ -906,7 +1085,9 @@ class Window(QMainWindow):
             self.dispatch("send", params, self.sent, "正在发送并校验回执…")
         else:
             name = self.root / datetime.now().strftime("A1贡献_%Y%m%d_%H%M%S.a1data")
-            path, _ = QFileDialog.getSaveFileName(self, "保存贡献包", str(name), "贡献包 (*.a1data)")
+            path, _ = QFileDialog.getSaveFileName(
+                self, "保存贡献包", str(name), "贡献包 (*.a1data)"
+            )
             if path:
                 self.dispatch(
                     "download",
@@ -916,7 +1097,9 @@ class Window(QMainWindow):
                 )
 
     def sent(self, result):
-        QMessageBox.information(self, NAME, "发送成功，回执已校验。\n" + result["receipt"][:16])
+        QMessageBox.information(
+            self, NAME, "发送成功，回执已校验。\n" + result["receipt"][:16]
+        )
         self.refresh()
 
     def saved(self, path, bundle):
@@ -925,18 +1108,24 @@ class Window(QMainWindow):
         except FileExistsError:
             QMessageBox.warning(self, NAME, "同名文件已存在，请另选文件名。")
         except (ValueError, OSError):
-            QMessageBox.warning(self, NAME, "无法保存，请检查目录权限和 .a1data 扩展名。")
+            QMessageBox.warning(
+                self, NAME, "无法保存，请检查目录权限和 .a1data 扩展名。"
+            )
         else:
             QMessageBox.information(self, NAME, f"贡献包已保存，未上传。\n{path}")
 
     def import_file(self):
-        path, _ = QFileDialog.getOpenFileName(self, "导入贡献包", str(self.root), "贡献包 (*.a1data)")
+        path, _ = QFileDialog.getOpenFileName(
+            self, "导入贡献包", str(self.root), "贡献包 (*.a1data)"
+        )
         if not path:
             return
         try:
             bundle = read_bundle(Path(path))
         except (ValueError, TypeError, OSError, OverflowError, RecursionError):
-            QMessageBox.warning(self, NAME, "文件不可读、超过 2 MiB，或未通过字段和签名校验。")
+            QMessageBox.warning(
+                self, NAME, "文件不可读、超过 2 MiB，或未通过字段和签名校验。"
+            )
             return
         dlg = Form(self, "导入本机接收库")
         dlg.note(
@@ -959,7 +1148,11 @@ class Window(QMainWindow):
 
     def pool_dialog(self, result):
         dlg = Form(self, "接收库")
-        label(dlg.body, f"已复核 {result['reviewed']} 条   ·   炸单 {result['failures']} 条", "accent")
+        label(
+            dlg.body,
+            f"已复核 {result['reviewed']} 条   ·   炸单 {result['failures']} 条",
+            "accent",
+        )
         dlg.note(
             f"有效贡献 {result['active']} 条，视觉候选 {result['vision']} 条，重复或冲突的人工记录 {result['held']} 条。"
         )
@@ -981,7 +1174,9 @@ class Window(QMainWindow):
             self.dispatch(
                 "export-pool",
                 {"vision": vision.isChecked()},
-                lambda r: QMessageBox.information(self, NAME, f"已导出 {r['samples']} 条\n{r['file']}"),
+                lambda r: QMessageBox.information(
+                    self, NAME, f"已导出 {r['samples']} 条\n{r['file']}"
+                ),
                 "正在导出…",
             )
 
@@ -989,22 +1184,40 @@ class Window(QMainWindow):
 def main():
     parser = argparse.ArgumentParser(description=NAME)
     parser.add_argument("--data", type=Path, default=default_root())
+    parser.add_argument("--wait-ui", type=int, default=0, help=argparse.SUPPRESS)
     args = parser.parse_args()
     root = args.data.resolve()
+    frozen = getattr(sys, "frozen", False)
+    home = updates.suite_home()
+    exe = Path(sys.executable).resolve()
+    if frozen and not args.wait_ui and exe.parent == home:
+        try:
+            target = updates.selected(home, updates.UI)
+            if target != exe:
+                updates.start_interface(target, root)
+                return
+        except (OSError, ValueError):
+            pass  # The original portable program remains usable if the update was moved.
     if os.name == "nt":
         import ctypes
 
-        ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("Icather.A1PrintRisk.Portable")
+        ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID(
+            "Icather.A1PrintRisk.Portable"
+        )
     app = QApplication([sys.argv[0]])
     app.styleHints().setColorScheme(Qt.ColorScheme.Light)
     app.setApplicationName(NAME)
     translator = QTranslator(app)
-    if translator.load("qtbase_zh_CN", QLibraryInfo.path(QLibraryInfo.TranslationsPath)):
+    if translator.load(
+        "qtbase_zh_CN", QLibraryInfo.path(QLibraryInfo.TranslationsPath)
+    ):
         app.installTranslator(translator)
     app.setStyle("Fusion")
     app.setStyleSheet(STYLE)
     app.setQuitOnLastWindowClosed(False)
     try:
+        if frozen and args.wait_ui:
+            updates.handoff(args.wait_ui, home, exe)
         with single_instance(root) as primary:
             if not primary:
                 return
@@ -1012,6 +1225,8 @@ def main():
                 init(store)
             window = Window(root)
             window.show()
+            if frozen and args.wait_ui:
+                updates.select(home, updates.UI, exe)
             for worker in (dashboard.automatic, dashboard.automatic_vision):
                 threading.Thread(target=worker, args=(root,), daemon=True).start()
             app.exec()

@@ -12,7 +12,7 @@ import time
 from datetime import datetime, timezone
 from pathlib import Path
 
-from .local_printer import Storage, credentials, telemetry
+from .local_printer import Storage, credentials, request_status, telemetry
 from . import privacy, recording
 from .store import open_store
 
@@ -236,6 +236,8 @@ def monitor(args):
         q = recording.Reports() if direct else queue.Queue()
         camera = None
         client = telemetry(args.host,serial,code,ctx,q)
+        if direct:
+            q.refresh = lambda: request_status(client, serial)
         connected_since = time.monotonic()
         due = persist = 0
         try:

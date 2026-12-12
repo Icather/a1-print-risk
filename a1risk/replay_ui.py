@@ -444,6 +444,11 @@ class Replay(QWidget):
                 text = f"第 {a if a == b else f'{a}–{b}'} 层缺帧 · 已恢复收帧"
             elif frame.get("gap"):
                 text = "此处跟拍恢复，之前可能缺帧"
+                if index:
+                    prior = datetime.fromisoformat(self.decoder.frames[index - 1]["time"])
+                    interval = (stamp - prior).total_seconds()
+                    if interval > 0:
+                        text = f"跟拍恢复 · 距上一帧 {interval:.1f} 秒，期间可能缺帧"
             elif self.gaps:
                 text += " · 本盘有缺层"
             self.hint.setText(text)

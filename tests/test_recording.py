@@ -14,6 +14,55 @@ MEDIA = all(importlib.util.find_spec(s) for s in ("PIL", "av"))
 
 
 class ClockTests(unittest.TestCase):
+    def test_quiet_layer_refresh_requires_a_real_reply(self):
+        reports = rec.Reports()
+        calls = []
+        with patch("a1risk.recording.time.monotonic") as clock:
+            clock.return_value = 100
+            reports.put({"gcode_state": "RUNNING", "layer_num": 1})
+            epoch = reports.epoch
+            reports.refresh = lambda: calls.append(clock.return_value)
+            for t in (107, 108, 109, 115):
+                clock.return_value = t
+                self.assertEqual(reports.snapshot(epoch)[2]["layer_age_ms"], (t - 100) * 1000)
+            self.assertEqual(calls, [108])
+            clock.return_value = 116
+            self.assertIsNone(reports.snapshot(epoch))
+            self.assertEqual(calls, [108, 116])
+            clock.return_value = 117
+            reports.put({"layer_num": 1})
+            self.assertEqual(reports.snapshot(epoch)[2]["layer_age_ms"], 0)
+            clock.return_value = 126
+            reports.put({"gcode_state": "PAUSE"})
+            self.assertIsNone(reports.snapshot(epoch))
+            self.assertEqual(calls, [108, 116])
+
+    def test_refresh_does_not_relabel_received_frame_or_issue_print_controls(self):
+        from unittest.mock import Mock
+        from a1risk.local_printer import request_status
+        import json
+
+        client = Mock()
+        client.is_connected.return_value = False
+        request_status(client, "fixture")
+        client.publish.assert_not_called()
+        client.is_connected.return_value = True
+        request_status(client, "fixture")
+        topic, payload = client.publish.call_args.args
+        self.assertEqual(topic, "device/fixture/request")
+        self.assertEqual(json.loads(payload), {"pushing": {"command": "pushall", "sequence_id": "0"}})
+        reports = rec.Reports()
+        with patch("a1risk.recording.time.monotonic") as clock:
+            clock.return_value = 100
+            reports.put({"gcode_state": "RUNNING", "layer_num": 1})
+            def reply():
+                self.assertFalse(reports.lock.locked())
+                reports.put({"layer_num": 2})
+            reports.refresh = reply
+            clock.return_value = 109
+            self.assertEqual(reports.snapshot(reports.epoch)[1]["layer_num"], 1)
+            self.assertEqual(reports.snapshot(reports.epoch)[1]["layer_num"], 2)
+
     def test_state_file_conflict_is_not_a_printer_rejection(self):
         from a1risk.acceptance import SubscriptionRejected, save
 
@@ -135,6 +184,7 @@ class Captures(unittest.TestCase):
         from threading import Event
         from types import SimpleNamespace
         from unittest.mock import Mock
+
         from a1risk import acceptance
 
         args = SimpleNamespace(metadata=self.root, data=self.root, live=True, studio_watch=False,
@@ -178,8 +228,10 @@ class Captures(unittest.TestCase):
     def test_drag_supersedes_slow_seek_and_releases_shared_previews(self):
         os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
         from threading import Event, get_ident
+
         from PySide6.QtWidgets import QApplication
-        from a1risk.dashboard import public_row, local_rows
+
+        from a1risk.dashboard import local_rows, public_row
         from a1risk.replay_ui import Replay, clip_for_row
 
         app = QApplication.instance() or QApplication([])
@@ -235,13 +287,14 @@ class Captures(unittest.TestCase):
         self.assertFalse(deck.images)
 
     @unittest.skipUnless(importlib.util.find_spec("PySide6"), "desktop dependencies")
-    def test_seek_paint_reopen_and_reject_false_anchor(self):
+    def test_seek_readonly_video_reopen_and_reject_false_anchor(self):
         os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
         from PySide6.QtCore import Qt
         from PySide6.QtTest import QTest
         from PySide6.QtWidgets import QApplication
+
         from a1risk.annotation_ui import Review
-        from a1risk.dashboard import api, public_row, local_rows
+        from a1risk.dashboard import api, local_rows, public_row
         from a1risk.replay_ui import clip_for_row
 
         app = QApplication.instance() or QApplication([])
@@ -269,13 +322,13 @@ class Captures(unittest.TestCase):
         QTest.mouseClick(dlg.canvas, Qt.LeftButton, pos=dlg.canvas.rect().center())
         dlg.replay.prev.click()
         self.wait_frame(dlg.replay)
-        self.assertFalse(dlg.undo.isEnabled())
+        self.assertFalse(dlg.model.undo.isEnabled())
         dlg.layer.setValue(38)
         self.assertIsNone(dlg.onset)
         dlg.take.click()
         dlg.save()
         self.assertTrue(dlg.values)
-        self.assertEqual(dlg.values["annotation"]["regions"][0]["frame_index"], 3)
+        self.assertEqual(dlg.values["annotation"]["regions"], [])
         request = {"id": row["id"], "version": row["version"], **dlg.values}
         with self.assertRaises(ValueError):
             api(self.store, "review", {**request, "onset_frame": 0})
@@ -287,5 +340,5 @@ class Captures(unittest.TestCase):
         self.assertEqual(second.replay.layer, 38)
         second.replay.next.click()
         self.wait_frame(second.replay)
-        self.assertTrue(second.undo.isEnabled())
+        self.assertFalse(second.model.undo.isEnabled())
         second.reject()

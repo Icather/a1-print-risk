@@ -17,6 +17,7 @@ from . import privacy
 
 RATE = 10
 STALE = 15
+REFRESH_AFTER = 8
 ACTIVE = {"PREPARE", "SLICING", "RUNNING", "PAUSE"}
 
 
@@ -45,6 +46,8 @@ class Reports(queue.Queue):
         self.epoch = self.consumed = 0
         self.current = {}
         self.last = self.layer_time = self.transition = None
+        self.refresh = None
+        self.next_refresh = 0
 
     def put(self, event):
         with self.lock:
@@ -69,16 +72,30 @@ class Reports(queue.Queue):
         return event
 
     def snapshot(self, epoch):
+        refresh = None
+        sample = None
         with self.lock:
             clock = time.monotonic()
-            if (epoch != self.epoch or self.last is None or clock - self.last > STALE
-                    or self.current.get("gcode_state") != "RUNNING" or not number(self.current.get("layer_num"))):
+            if epoch != self.epoch or self.last is None or self.current.get("gcode_state") != "RUNNING":
                 return None
-            timing = {"time": datetime.now().astimezone().isoformat(timespec="milliseconds"),
-                      "report_age_ms": round(1000 * (clock - self.last)),
-                      "layer_age_ms": round(1000 * (clock - self.layer_time)),
-                      "since_change_ms": round(1000 * (clock - self.transition))}
-            return clock, self.current.copy(), timing
+            # A long layer can produce only progress deltas. Never mark a request as a reply.
+            if (self.refresh and clock >= self.next_refresh
+                    and (self.layer_time is None or clock - self.layer_time >= REFRESH_AFTER)):
+                self.next_refresh = clock + REFRESH_AFTER
+                refresh = self.refresh
+            if clock - self.last <= STALE and number(self.current.get("layer_num")):
+                timing = {"time": datetime.now().astimezone().isoformat(timespec="milliseconds"),
+                          "report_age_ms": round(1000 * (clock - self.last)),
+                          "layer_age_ms": round(1000 * (clock - self.layer_time)),
+                          "since_change_ms": round(1000 * (clock - self.transition))}
+                sample = clock, self.current.copy(), timing
+        # Keep MQTT outside the lock and never retroactively relabel the JPEG already received.
+        if refresh:
+            try:
+                refresh()
+            except (OSError, RuntimeError, ValueError):
+                pass  # Resume only when an actual report arrives.
+        return sample
 
 
 def timeline(store, row):
@@ -231,7 +248,7 @@ class Camera:
 
         def received():
             nonlocal stamp
-            stamp = self.reports.snapshot(epoch)
+            stamp = self.reports.snapshot(epoch) if self.allowed() else None
 
         first = True
         backoff = 1

@@ -1,8 +1,8 @@
-"""Frame-specific paint overlays and layer-aware print review."""
+"""3D defect painting with synchronized, read-only video evidence."""
 
 from copy import deepcopy
 
-from PySide6.QtCore import QPointF, QRectF, Qt, Signal
+from PySide6.QtCore import QPointF, QRectF, Qt
 from PySide6.QtGui import QColor, QPainter, QPen, QPolygonF
 from PySide6.QtWidgets import (
     QButtonGroup,
@@ -10,14 +10,15 @@ from PySide6.QtWidgets import (
     QDialog,
     QGridLayout,
     QScrollArea,
-    QSlider,
     QSpinBox,
+    QSplitter,
     QWidget,
 )
 
-from .annotations import ISSUES, MAX_POINTS, MAX_STROKES, SCALE, stroke_key, validate_annotation
-from .replay_ui import Replay
+from .annotations import ISSUES, SCALE, stroke_key, validate_annotation
 from .desktop_ui import button, label, layout
+from .model_ui import ModelTools
+from .replay_ui import Replay
 
 
 def draw_strokes(painter, rect, regions, pct):
@@ -29,12 +30,19 @@ def draw_strokes(painter, rect, regions, pct):
             continue
         points = QPolygonF(
             [
-                QPointF(rect.x() + x * rect.width() / SCALE, rect.y() + y * rect.height() / SCALE)
+                QPointF(
+                    rect.x() + x * rect.width() / SCALE,
+                    rect.y() + y * rect.height() / SCALE,
+                )
                 for x, y in stroke["points"]
             ]
         )
         width = max(1, rect.width() * stroke["width"] / SCALE)
-        painter.setPen(QPen(QColor(255, 72, 30, 158), width, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
+        painter.setPen(
+            QPen(
+                QColor(255, 72, 30, 158), width, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin
+            )
+        )
         if len(points) == 1:
             painter.drawPoint(points[0])
         else:
@@ -51,19 +59,14 @@ def overlay(pix, regions, pct):
 
 
 class Canvas(QWidget):
-    changed = Signal()
-    drawing = Signal()
+    """Video is read-only. Preserve old annotations without generating new 2D strokes."""
 
     def __init__(self, frames, regions):
         super().__init__()
         self.frames = frames
         self.regions = regions
         self.pct = None
-        self.width_pct = 350
-        self.stroke = None
-        self.editable = True
-        self.setMinimumSize(240, 130)
-        self.setCursor(Qt.CrossCursor if frames else Qt.ArrowCursor)
+        self.setMinimumSize(140, 130)
 
     def image_rect(self):
         pix = self.frames.get(self.pct)
@@ -88,65 +91,10 @@ class Canvas(QWidget):
             draw_strokes(p, rect, self.regions, self.pct)
         else:
             p.setPen(QColor("#dae8e5"))
-            p.drawText(self.rect(), Qt.AlignCenter, "暂无可用画面\n仍可标注问题与发生层数")
+            p.drawText(
+                self.rect(), Qt.AlignCenter, "暂无可用画面\n仍可标注问题与发生层数"
+            )
         p.end()
-
-    def point(self, pos):
-        rect = self.image_rect()
-        if rect.isEmpty() or not rect.contains(pos):
-            return None
-        return [
-            round((pos.x() - rect.x()) * SCALE / rect.width()),
-            round((pos.y() - rect.y()) * SCALE / rect.height()),
-        ]
-
-    def count(self):
-        return sum(len(s["points"]) for s in self.regions)
-
-    def mousePressEvent(self, event):
-        self.drawing.emit()
-        if not self.editable:
-            return
-        point = self.point(event.position())
-        if (
-            event.button() != Qt.LeftButton
-            or not point
-            or len(self.regions) >= MAX_STROKES
-            or self.count() >= MAX_POINTS
-        ):
-            return
-        anchor = {"frame_index": self.pct[1]} if isinstance(self.pct, tuple) else {"frame_pct": self.pct}
-        self.stroke = {**anchor, "width": self.width_pct, "points": [point]}
-        self.regions.append(self.stroke)
-        self.changed.emit()
-        self.update()
-
-    def mouseMoveEvent(self, event):
-        if self.stroke is None:
-            return
-        point = self.point(event.position())
-        if not point:
-            self.stroke = None
-            return
-        last = self.stroke["points"][-1]
-        if sum((x - y) ** 2 for x, y in zip(point, last)) < 35**2 or self.count() >= MAX_POINTS:
-            return
-        self.stroke["points"].append(point)
-        self.changed.emit()
-        self.update()
-
-    def mouseReleaseEvent(self, event):
-        self.stroke = None
-
-    def erase(self, all_in_frame=False):
-        self.stroke = None
-        for i in range(len(self.regions) - 1, -1, -1):
-            if stroke_key(self.regions[i]) == self.pct:
-                self.regions.pop(i)
-                if not all_in_frame:
-                    break
-        self.changed.emit()
-        self.update()
 
 
 class Review(QDialog):
@@ -155,12 +103,14 @@ class Review(QDialog):
         self.setWindowTitle("a1炸单检测套件  ·  标注问题")
         self.setMinimumSize(805, 515)
         bounds = self.screen().availableGeometry()
-        self.resize(min(1080, bounds.width() - 55), min(724, bounds.height() - 72))
+        self.resize(min(1410, bounds.width() - 55), min(850, bounds.height() - 72))
         self.setObjectName("review")
         note = row.get("annotation") or {}
         self.mapped = clip["frames"] if clip else []
         self.onset = row.get("onset_frame")
-        self.layers = row["layers"] or max((f.get("total") or 0 for f in self.mapped), default=0)
+        self.layers = row["layers"] or max(
+            (f.get("total") or 0 for f in self.mapped), default=0
+        )
         self.video = row["video"]
         self.issues = list(note.get("issues", [row["reason"]] if row["reason"] else []))
         self.values = None
@@ -181,36 +131,40 @@ class Review(QDialog):
         left = layout(gap=9)
         columns.addLayout(left, 1)
         self.canvas = Canvas(frames, deepcopy(note.get("regions", [])))
-        left.addWidget(self.canvas, 1)
         self.replay = Replay()
+        self.model = ModelTools(
+            getattr(parent, "root", None),
+            row,
+            self.replay,
+            max((f.get("total") or 0 for f in self.mapped), default=0),
+        )
+        self.model.adopt.connect(self.adopt_layer)
+        self.finished.connect(lambda *_: self.model.close_session())
+        self.panes = QSplitter(Qt.Horizontal)
+        self.panes.addWidget(self.canvas)
+        self.panes.addWidget(self.model.view)
+        self.panes.setSizes([385, 535])
+        self.panes.setHandleWidth(7)
+        if not frames and not clip:
+            self.canvas.hide()
+        left.addWidget(self.panes, 1)
+        left.addWidget(self.model)
         left.addWidget(self.replay)
         self.replay.shown.connect(self.display)
         self.replay.locating.connect(self.locating)
-        self.canvas.drawing.connect(self.replay.pause)
         self.finished.connect(lambda *_: self.replay.reset())
         self.frames = {}
         thumb = layout(horizontal=True, gap=4)
         left.addLayout(thumb)
         for pct in frames:
-            b = button(thumb, str(pct) + "%", lambda pct=pct: self.select(pct), "tab", 1)
+            b = button(
+                thumb, str(pct) + "%", lambda pct=pct: self.select(pct), "tab", 1
+            )
             b.setCheckable(True)
             self.frames[pct] = b
-        tools = layout(horizontal=True, gap=7)
-        left.addLayout(tools)
-        label(tools, "笔宽", "muted")
-        size = QSlider(Qt.Horizontal)
-        size.setRange(50, 1200)
-        size.setValue(self.canvas.width_pct)
-        size.setEnabled(bool(frames or self.mapped))
-        size.valueChanged.connect(lambda v: setattr(self.canvas, "width_pct", v))
-        tools.addWidget(size, 1)
-        self.undo = button(tools, "撤销", self.canvas.erase)
-        self.clear = button(tools, "清空此帧", lambda: self.canvas.erase(True))
-        self.status = label(left, "", "muted", True)
-        self.canvas.changed.connect(self.update_count)
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
-        scroll.setFixedWidth(372)
+        scroll.setFixedWidth(346)
         scroll.setFrameShape(QScrollArea.NoFrame)
         scroll.setStyleSheet("QScrollArea, QWidget#options {background:white;}")
         scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
@@ -248,14 +202,17 @@ class Review(QDialog):
         self.onset_label = label(right, "", "muted", True)
         self.describe_onset()
         right.addStretch()
-        self.share = QCheckBox("贡献时附上问题类型和层号，精确时刻与逐帧涂绘仅存本地" if self.mapped
-                               else "贡献时附上详细标签、层号和涂绘坐标")
+        self.share = QCheckBox("贡献时附上问题与层号，三维模型和笔迹仅存本机")
         self.share.setChecked(row.get("share_annotation", False))
         main.addWidget(self.share)
         footer = layout(horizontal=True)
         main.addLayout(footer)
         self.hint = label(
-            footer, "仅本地保存标注。贡献包默认保留主因，原图和录像留在本机。", "muted", True, 1
+            footer,
+            "仅本地保存标注。贡献包默认保留主因，原图和录像留在本机。",
+            "muted",
+            True,
+            1,
         )
         self.share.toggled.connect(self.sharing)
         self.sharing(self.share.isChecked())
@@ -269,7 +226,7 @@ class Review(QDialog):
                     self.select(active)
             except (OSError, ValueError, IndexError, RuntimeError):
                 self.take.setEnabled(False)
-                self.status.setText("无法打开录像，可手动填写层数。")
+                self.hint.setText("无法打开录像，可手动填写层数。")
 
     def manual_layer(self, _):
         self.onset = None
@@ -278,10 +235,15 @@ class Review(QDialog):
     def describe_onset(self):
         if self.onset is not None and 0 <= self.onset < len(self.mapped):
             stamp = self.mapped[self.onset]["time"][11:23]
-            self.onset_label.setText(f"已定位到第 {self.onset+1} 帧 · {stamp}。手改层号将解除时刻关联。")
+            self.onset_label.setText(
+                f"已定位到第 {self.onset + 1} 帧 · {stamp}。手改层号将解除时刻关联。"
+            )
         else:
-            self.onset_label.setText("换层附近请对照前后帧。收帧和曝光可能有延迟，不确定时留空。"
-                                     if self.mapped else "层号从 1 起算。普通录像没有层号记录，不确定时请留空。")
+            self.onset_label.setText(
+                "换层附近请对照前后帧。收帧和曝光可能有延迟，不确定时留空。"
+                if self.mapped
+                else "层号从 1 起算。普通录像没有层号记录，不确定时请留空。"
+            )
 
     def use_frame(self):
         self.replay.pause()
@@ -293,26 +255,44 @@ class Review(QDialog):
             self.onset = self.replay.index
             self.describe_onset()
 
+    def adopt_layer(self, layer):
+        if layer > self.layer.maximum():
+            self.hint.setText("所选层超出本盘层数，请核对模型。")
+            return
+        if layer == self.replay.layer and not self.replay.pending:
+            self.use_frame()
+        else:
+            self.onset = None
+            self.layer.setValue(layer)
+            self.describe_onset()
+
     def locating(self, busy):
-        self.canvas.editable = not busy and (bool(self.mapped) or not isinstance(self.canvas.pct, tuple))
         layer = self.replay.layer
         self.take.setEnabled(bool(not busy and layer and layer <= self.layer.maximum()))
-        if busy:
-            self.canvas.stroke = None
-            self.undo.setEnabled(False)
-            self.clear.setEnabled(False)
-        else:
-            self.update_count()
 
     def display(self, pix, index):
         key = ("frame", index)
-        self.canvas.frames = {key: pix} if self.mapped else {
-            **{k: v for k, v in self.canvas.frames.items() if not isinstance(k, tuple)}, key: pix
-        }
+        self.canvas.frames = (
+            {key: pix}
+            if self.mapped
+            else {
+                **{
+                    k: v
+                    for k, v in self.canvas.frames.items()
+                    if not isinstance(k, tuple)
+                },
+                key: pix,
+            }
+        )
         self.select(key)
         layer = self.replay.layer
-        self.take.setEnabled(bool(not self.replay.pending and layer and layer <= self.layer.maximum()))
-        self.take.setText(f"用第 {layer} 层和当前帧填报" if layer else "当前画面没有层号")
+        self.model.video_frame(layer)
+        self.take.setEnabled(
+            bool(not self.replay.pending and layer and layer <= self.layer.maximum())
+        )
+        self.take.setText(
+            f"用第 {layer} 层和当前帧填报" if layer else "当前画面没有层号"
+        )
 
     def sharing(self, enabled):
         self.hint.setText(
@@ -340,33 +320,12 @@ class Review(QDialog):
             self.replay.pause()
             if pct is not None and self.replay.decoder:
                 self.replay.select_thumbnail(pct)
-        self.canvas.editable = not self.replay.pending and bool(self.mapped or not isinstance(pct, tuple))
-        self.canvas.setCursor(Qt.CrossCursor if self.canvas.editable and pct is not None else Qt.ArrowCursor)
         self.canvas.pct = pct
-        self.canvas.stroke = None
         self.canvas.update()
-        self.update_count()
-
-    def update_count(self):
         marked = [stroke_key(s) for s in self.canvas.regions]
-        for pct, b in self.frames.items():
-            b.setText(f"{pct}%" + (" •" if pct in marked else ""))
-            b.setChecked(self.canvas.pct == pct)
-        count = marked.count(self.canvas.pct)
-        self.undo.setEnabled(count > 0 and self.canvas.editable)
-        self.clear.setEnabled(count > 0 and self.canvas.editable)
-        if self.replay.pending:
-            self.status.setText("定位原帧后可涂绘并填报层号。")
-        elif not self.canvas.editable:
-            self.status.setText("普通录像可播放预览，点击上方百分比画面后可涂绘。")
-        elif len(marked) >= MAX_STROKES or self.canvas.count() >= MAX_POINTS:
-            self.status.setText("本单涂绘已达上限。可撤销或清空此帧再继续。")
-        else:
-            self.status.setText(
-                f"按住左键涂绘问题区域。本帧 {count} 笔，已标 {len(set(marked))} 帧。"
-                if self.canvas.frames
-                else "未加载录像时，区域标注不可用。"
-            )
+        for position, b in self.frames.items():
+            b.setText(f"{position}%" + (" •" if position in marked else ""))
+            b.setChecked(self.canvas.pct == position)
 
     def save(self):
         failure = self.outcome.checkedId() == 1
@@ -375,13 +334,17 @@ class Review(QDialog):
             "layer": self.layer.value() or None,
             "regions": self.canvas.regions,
         }
+        if self.model.view.strokes and not note["issues"] and not note["layer"]:
+            note["issues"] = ["other"]
         if not any(note.values()):
             if not failure:
                 self.hint.setText("请至少选择一类瑕疵，或在复核页选择「外观完成」。")
                 return
             note["issues"] = ["other"]
         try:
-            validate_annotation(note, self.layers, self.video, frame_count=len(self.mapped))
+            validate_annotation(
+                note, self.layers, self.video, frame_count=len(self.mapped)
+            )
         except ValueError as exc:
             self.hint.setText(str(exc))
             return
@@ -391,4 +354,10 @@ class Review(QDialog):
             "share_annotation": self.share.isChecked(),
             "onset_frame": self.onset,
         }
+        try:
+            self.model.save_into(self.values)
+        except ValueError as exc:
+            self.hint.setText(str(exc))
+            self.values = None
+            return
         self.accept()

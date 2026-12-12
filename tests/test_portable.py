@@ -214,7 +214,7 @@ class PortableTests(unittest.TestCase):
         self.assertTrue(window.row["excluded"])
         window.close()
 
-    def test_annotate_multiple_frames_undo_and_layer(self):
+    def test_video_is_read_only_and_layer_still_editable(self):
         from PySide6.QtCore import QPoint, Qt
         from PySide6.QtGui import QPixmap
         from PySide6.QtTest import QTest
@@ -229,18 +229,15 @@ class PortableTests(unittest.TestCase):
         dlg.show()
         self.app.processEvents()
         canvas = dlg.canvas
-        self.assertIsNone(canvas.point(QPoint(-1, -1)))
         start = canvas.rect().center()
         QTest.mousePress(canvas, Qt.LeftButton, Qt.NoModifier, start)
         QTest.mouseMove(canvas, start + QPoint(35, 20))
         QTest.mouseRelease(canvas, Qt.LeftButton, Qt.NoModifier, start + QPoint(35, 20))
-        self.assertEqual(len(canvas.regions), 1)
-        self.assertAlmostEqual(canvas.regions[0]["points"][0][0], 5000, delta=60)
+        self.assertFalse(canvas.regions)
         dlg.frames[95].click()
         QTest.mouseClick(canvas, Qt.LeftButton, Qt.NoModifier, start)
-        self.assertEqual(len(canvas.regions), 2)
-        dlg.undo.click()
-        self.assertEqual([s["frame_pct"] for s in canvas.regions], [12])
+        self.assertFalse(canvas.regions)
+        self.assertFalse(dlg.model.undo.isEnabled())
         dlg.layer.setValue(100)
         dlg.options["overhang"].click()
         dlg.options["nozzle_blob"].click()

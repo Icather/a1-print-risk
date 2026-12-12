@@ -1,0 +1,202 @@
+import gc
+import importlib.util
+import json
+import os
+import struct
+import tempfile
+import unittest
+import zipfile
+from pathlib import Path
+
+from a1risk.annotations import validate_model
+
+HAS_NUMPY = importlib.util.find_spec("numpy") is not None
+HAS_UI = HAS_NUMPY and all(importlib.util.find_spec(s) for s in ("PySide6", "moderngl"))
+CODE = b"""G90
+M83
+G1 X1 Y0 Z0.1 E1
+; CHANGE_LAYER
+; Z_HEIGHT: 0.2
+; layer num/total_layer_count: 1/3
+G1 X0 Y0
+G1 X10 E1
+G1 Y10 E1
+G1 X0 E1
+G1 Y0 E1
+; CHANGE_LAYER
+; Z_HEIGHT: 0.4
+; layer num/total_layer_count: 2/3
+G1 X10 E1
+G1 Y10 E1
+G1 X0 E1
+G1 Y0 E1
+; CHANGE_LAYER
+; Z_HEIGHT: 0.6
+; layer num/total_layer_count: 3/3
+G1 X10 E1
+G1 Y10 E1
+G1 X0 E1
+G1 Y0 E1
+"""
+
+
+class AnnotationSchema(unittest.TestCase):
+    def test_model_mm_and_layer_bounds(self):
+        value = {
+            "ref": {"kind": "gcode", "plate": 1, "blob": "b" * 64},
+            "strokes": [{"diameter": 1.2, "layer": 10, "points": [[1, 2, 3]]}],
+        }
+        self.assertIs(validate_model(value), value)
+        for invalid in (
+            {"layer": 0},
+            {"layer": None},
+            {"points": [[1, 2]]},
+            {"points": [[0, 0, float("nan")]]},
+            {"diameter": -1},
+            {"frame_pct": 95},
+        ):
+            with self.assertRaises(ValueError):
+                validate_model(
+                    {**value, "strokes": [{**value["strokes"][0], **invalid}]}
+                )
+
+
+@unittest.skipUnless(HAS_NUMPY, "desktop extra")
+class GeometryTests(unittest.TestCase):
+    def setUp(self):
+        from a1risk.contributions import init
+        from a1risk.store import open_store
+
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.db = self.enterContext(open_store(self.root))
+        init(self.db)
+        self.db.record_run("local", {"id": 1, "status": "completed"})
+        self.addCleanup(gc.collect)
+
+    def load(self, file, plate=1):
+        from a1risk.geometry import resolve
+
+        return resolve(self.root, {}, None, None, None, (file, plate))[0]
+
+    def test_bound_plate_and_cache(self):
+        path = self.root / "demo.gcode.3mf"
+        with zipfile.ZipFile(path, "w") as z:
+            z.writestr("Metadata/plate_1.gcode", b"G1 X30")
+            z.writestr("Metadata/plate_2.gcode", CODE)
+        geo = self.load(path, 2)
+        self.assertEqual(geo.layers, 3)
+        self.assertEqual(geo.heights, [0.2, 0.4, 0.6])
+        self.assertEqual(geo.span(2), (4, 8))
+        self.assertEqual(geo.layer_of(4), 2)
+        self.assertEqual(len(geo.data), 12)
+        self.assertFalse(geo.cached)
+        self.assertTrue(self.load(path, 2).cached)
+        with self.assertRaises(ValueError):
+            self.load(path, 3)
+
+    def test_absolute_retraction_arc_relative_and_empty_layer(self):
+        path = self.root / "arcs.gcode"
+        path.write_bytes(
+            b";LAYER:0\nM82\nG92 E0\nG0 X0 Y0 Z0.2\nG1 X10 E2\nG1 Y4 E1\n"
+            b";LAYER:1\n;LAYER:2\nG91\nG1 Z0.4\nG3 X10 Y0 I5 J0 E3\n"
+        )
+        geo = self.load(path)
+        self.assertEqual(geo.span(1), (0, 1))
+        self.assertEqual(geo.span(2), (1, 1))
+        self.assertGreater(len(geo.data), 5)
+        self.assertAlmostEqual(geo.data[-1][1][0], 20)
+        self.assertAlmostEqual(geo.data[-1][1][2], 0.6)
+
+    def test_ascii_and_binary_stl(self):
+        file = self.root / "model.stl"
+        file.write_bytes(
+            b"solid test\nvertex 0 0 0\nvertex 20 0 0\nvertex 0 25 0\nendsolid test\n"
+        )
+        self.assertEqual(self.load(file).bounds[1].tolist(), [20, 25, 0])
+        file.write_bytes(
+            b"x" * 80 + struct.pack("<I12fH", 1, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 2, 0, 0)
+        )
+        self.assertEqual(self.load(file).bounds[1].tolist(), [1, 2, 0])
+
+    def test_model_marks_are_local_and_independent_of_recording(self):
+        from a1risk.dashboard import api, local_rows, public_row
+        from a1risk.geometry import resolve
+
+        file = self.root / "segments.gcode"
+        file.write_bytes(CODE)
+        ref = self.load(file).ref
+        row = public_row(next(iter(local_rows(self.db))))
+        marks = {
+            "ref": ref,
+            "strokes": [{"layer": 2, "diameter": 2.0, "points": [[5, 0, 0.4]]}],
+        }
+        api(
+            self.db,
+            "review",
+            {
+                "id": row["id"],
+                "version": row["version"],
+                "confirmed_without_video": True,
+                "label": "visible_failure",
+                "annotation": {"issues": ["spaghetti"], "layer": 2, "regions": []},
+                "share_annotation": True,
+                "model_marks": marks,
+            },
+        )
+        row = public_row(next(iter(local_rows(self.db))))
+        self.assertEqual(row["model_strokes"], 1)
+        self.assertNotIn(ref["blob"], json.dumps(row))
+        self.assertEqual(resolve(self.root, row, None, None, None)[2], marks["strokes"])
+
+    @unittest.skipUnless(HAS_UI, "OpenGL desktop")
+    def test_depth_pick_single_layer_and_stl(self):
+        os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+        import numpy as np
+        from PySide6.QtCore import QPointF
+        from PySide6.QtWidgets import QApplication
+
+        from a1risk.model_view import ModelView, context
+
+        app = QApplication.instance() or QApplication([])
+        try:
+            context()
+        except Exception as exc:  # noqa: BLE001 - headless GL drivers raise platform-specific errors
+            self.skipTest("OpenGL context unavailable: " + type(exc).__name__)
+        v = ModelView()
+        v.resize(420, 340)
+        file = self.root / "part.gcode"
+        file.write_bytes(CODE)
+        v.load(self.load(file), [])
+        v.only = True
+        v.fit()
+        v.dot_count = 0
+        for n in (1, 2, 3):
+            v.change_layer(n)
+            v.frame()
+            ids = v.scene.id_map()
+            ys, xs = np.nonzero(ids)
+            self.assertGreater(len(xs), 100)
+            a, b = v.geo.span(n)
+            self.assertTrue(np.all((ids[ys, xs] > a) & (ids[ys, xs] <= b)))
+            v.dab(QPointF(int(xs[0]), int(ys[0])))
+            self.assertEqual(v.strokes[-1]["layer"], n)
+        v.change_layer(2)
+        v.erase(True)
+        self.assertEqual([s["layer"] for s in v.strokes], [1, 3])
+        v.reset()
+        file = self.root / "part.stl"
+        file.write_text(
+            "solid test\nvertex 0 0 0\nvertex 20 0 0\nvertex 0 25 0\nendsolid\n"
+        )
+        v.load(self.load(file), [])
+        v.frame()
+        y, x = np.nonzero(v.scene.id_map())
+        i = len(x) // 2
+        v.dab(QPointF(int(x[i]), int(y[i])))
+        self.assertIsNone(v.strokes[-1]["layer"])
+        self.assertAlmostEqual(v.strokes[0]["points"][0][-1], 0.0)
+        v.yaw += 0.7
+        v.invalidate()
+        v.frame()
+        v.reset()
+        app.processEvents()
