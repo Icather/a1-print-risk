@@ -9,7 +9,8 @@ from PySide6.QtGui import QImage, QPixmap
 from PySide6.QtWidgets import QSlider, QSpinBox, QWidget
 
 from .desktop_ui import button, label, layout
-from .recording import RATE, number, timeline
+from .recording import RATE, number
+from .timelapse import playback_map
 
 
 def clip_for_row(store, params):
@@ -21,10 +22,10 @@ def clip_for_row(store, params):
     path = store.object_path(row["video"])
     if not path.is_file():
         raise ValueError("本地录像文件缺失")
-    frames = timeline(store, row)
+    frames, bound = playback_map(store, row)
     # The path stays inside the desktop process, never the HTTP API.
     result = {} if frames else api(store, "frames", params)
-    return {**result, "clip": {"path": str(path), "frames": frames}}
+    return {**result, "clip": {"path": str(path), "frames": frames, "bound": bound}}
 
 
 def display_time(seconds):
@@ -108,13 +109,14 @@ class Decoder:
             if not self.intra:
                 self.stream.thread_type = "AUTO"
             self.frames = clip["frames"]
-            self.rate = RATE if self.frames else float(self.stream.average_rate or 25)
+            self.inferred = bool(self.frames and self.frames[0].get("basis") == "gcode")
+            self.rate = RATE if self.frames and not self.inferred else float(self.stream.average_rate or 25)
             self.rate = max(.1, min(120, self.rate))
             self.duration = float(self.stream.duration * self.stream.time_base
                                   if self.stream.duration else (self.container.duration or 0) / av.time_base)
             self.count = len(self.frames) or max(1, round(self.duration * self.rate))
             if self.frames and (self.stream.frames != self.count or
-                                abs(self.duration - self.count / RATE) > .001):
+                                abs(self.duration - self.count / self.rate) > .001):
                 raise ValueError("录像帧数或时长与层号索引不符")
             self.last = -2
             self.iterator = None
@@ -188,6 +190,7 @@ class Reader:
 class Replay(QWidget):
     shown = Signal(object, int)
     locating = Signal(bool)
+    missing_layer = Signal(int)
 
     def __init__(self):
         super().__init__()
@@ -196,6 +199,8 @@ class Replay(QWidget):
         self.timer.timeout.connect(self.tick)
         self.decoder = self.clip = self.index = self.layer = None
         self.reader = self.future = self.wanted = None
+        self.first, self.by_layer, self.ordinals = {}, {}, []
+        self.cursor_layer = None
         self.pending = False
         self.play_step = False
         self.poll = QTimer(self)
@@ -220,6 +225,19 @@ class Replay(QWidget):
         self.position.valueChanged.connect(self.drag)
         self.position.sliderPressed.connect(self.pause)
         self.position.sliderReleased.connect(self.fetch)
+        self.local_bar = QWidget()
+        local = layout(self.local_bar, horizontal=True, gap=8)
+        box.addWidget(self.local_bar)
+        self.local_count = label(local, "", "accent")
+        self.local_count.setMinimumWidth(self.local_count.fontMetrics().horizontalAdvance("本层画面  999 / 999"))
+        self.local_pos = QSlider(Qt.Horizontal)
+        self.local_pos.setAccessibleName("本层画面，左右键在本层内逐帧查看")
+        self.local_pos.setToolTip("仅切换这一层保留的画面，不会跳到相邻层")
+        self.local_pos.setPageStep(1)
+        self.local_pos.sliderPressed.connect(self.pause)
+        self.local_pos.valueChanged.connect(self.drag_local)
+        self.local_pos.sliderReleased.connect(self.fetch)
+        local.addWidget(self.local_pos, 1)
         tools = layout(horizontal=True, gap=5)
         box.addLayout(tools)
         self.play = button(tools, "播放", self.toggle, "primary")
@@ -247,13 +265,14 @@ class Replay(QWidget):
             self.reader.close()
         self.reader = self.wanted = None
         self.decoder = self.clip = self.index = self.layer = None
+        self.first, self.by_layer, self.ordinals = {}, {}, []
+        self.cursor_layer = None
         self.hide()
 
     def load(self, clip, index=0):
         self.reset()
         decoder = Decoder(clip)
         self.decoder, self.clip = decoder, clip
-        self.first = {}
         self.gaps = {}
         last = None
         total = 0
@@ -262,9 +281,13 @@ class Replay(QWidget):
             total = max(total, number(frame.get("total")) or 0, layer or 0)
             if layer:
                 self.first.setdefault(layer, i)
+                bucket = self.by_layer.setdefault(layer, [])
+                bucket.append(i)
                 if last and layer > last + 1:
                     self.gaps[i] = (last + 1, layer - 1)
                 last = layer
+            self.ordinals.append(len(self.by_layer.get(layer, ())))
+        self.local_bar.setVisible(bool(self.first))
         self.target.setRange(1, total or 50000)
         self.target.setVisible(bool(self.first))
         self.go.setVisible(bool(self.first))
@@ -283,6 +306,9 @@ class Replay(QWidget):
         self.pause()
         layer = self.target.value()
         if layer not in self.first:
+            self.cancel_request()
+            self.missing(layer)
+            self.missing_layer.emit(layer)
             self.hint.setText(f"第 {layer} 层没有留存画面，当前画面未切换。可手动填写层号。")
             return
         self.seek(self.first[layer])
@@ -340,6 +366,34 @@ class Replay(QWidget):
         self.prev.setEnabled(index > 0)
         self.next.setEnabled(index + 1 < self.decoder.count)
         self.play.setEnabled(self.decoder.count > 1)
+        if self.decoder.frames:
+            layer = number(self.decoder.frames[index].get("layer"))
+            self.local_cursor(layer, self.ordinals[index])
+
+    def local_cursor(self, layer, ordinal):
+        self.cursor_layer = layer
+        count = len(self.by_layer.get(layer, ()))
+        self.local_pos.blockSignals(True)
+        self.local_pos.setRange(1, max(1, count))
+        self.local_pos.setValue(max(1, ordinal))
+        self.local_pos.blockSignals(False)
+        self.local_pos.setEnabled(count > 1)
+        self.local_count.setText(
+            f"本层画面  {ordinal} / {count}" if count else
+            f"第 {layer} 层无画面" if layer else "当前画面无层号"
+        )
+
+    def missing(self, layer):
+        if self.index is not None:
+            self.set_position(self.index)
+        self.target.setValue(layer)
+        self.local_cursor(layer, 0)
+        self.locating.emit(True)
+
+    def drag_local(self, ordinal):
+        indices = self.by_layer.get(self.cursor_layer, ())
+        if 1 <= ordinal <= len(indices):
+            self.drag(indices[ordinal - 1])
 
     def select_thumbnail(self, pct):
         self.pause()
@@ -424,8 +478,18 @@ class Replay(QWidget):
             self.layer = number(frame["layer"])
             if self.layer:
                 self.target.setValue(self.layer)
-            stamp = datetime.fromisoformat(frame["time"])
             name = f"第 {self.layer} 层" if self.layer else "层号未知"
+            if self.decoder.inferred:
+                phase = "收尾" if frame.get("tail") else "层内拍摄"
+                self.info.setText(f"刀路推算 · {name} · {phase} · 第 {index+1} 帧")
+                self.hint.setText(
+                    "按切片拍摄指令顺序对齐 · 收尾画面归入末层，填报前请核对。"
+                    if frame.get("tail") else
+                    "按切片拍摄指令顺序对齐 · 层号表示当时的程序层，画面可能在该层挤出前拍摄。"
+                )
+                self.shown.emit(pix, index)
+                return
+            stamp = datetime.fromisoformat(frame["time"])
             self.info.setText(f"{name}  ·  {stamp:%H:%M:%S}.{stamp.microsecond//1000:03d}  ·  第 {index+1} 帧")
             age = frame.get("layer_age_ms")
             marker = frame.get("since_change_ms")

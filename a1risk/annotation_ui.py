@@ -234,12 +234,17 @@ class Review(QDialog):
 
     def describe_onset(self):
         if self.onset is not None and 0 <= self.onset < len(self.mapped):
+            if self.mapped[self.onset].get("basis") == "gcode":
+                self.onset_label.setText(f"已定位第 {self.onset + 1} 帧 · 刀路推算。手改层号将解除关联。")
+                return
             stamp = self.mapped[self.onset]["time"][11:23]
             self.onset_label.setText(
                 f"已定位到第 {self.onset + 1} 帧 · {stamp}。手改层号将解除时刻关联。"
             )
         else:
             self.onset_label.setText(
+                "层号按切片拍摄指令推算，确认画面对应后再填报。"
+                if self.mapped and self.mapped[0].get("basis") == "gcode" else
                 "换层附近请对照前后帧。收帧和曝光可能有延迟，不确定时留空。"
                 if self.mapped
                 else "层号从 1 起算。普通录像没有层号记录，不确定时请留空。"
@@ -291,6 +296,7 @@ class Review(QDialog):
             bool(not self.replay.pending and layer and layer <= self.layer.maximum())
         )
         self.take.setText(
+            f"确认推算的第 {layer} 层和此帧" if layer and self.replay.decoder.inferred else
             f"用第 {layer} 层和当前帧填报" if layer else "当前画面没有层号"
         )
 

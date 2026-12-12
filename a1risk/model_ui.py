@@ -29,6 +29,7 @@ class ModelTools(QWidget):
         self.root, self.row, self.replay, self.total = root, row, replay, total
         self.view = ModelView()
         self.view.pressed.connect(self.replay.pause)
+        self.replay.missing_layer.connect(self.show_missing_layer)
         self.view.changed.connect(self.summary)
         self.future = self.stop = self.last_video = None
         self.session = ThreadPoolExecutor(1, thread_name_prefix="local-geometry")
@@ -53,7 +54,7 @@ class ModelTools(QWidget):
         line = layout(horizontal=True, gap=5)
         box.addLayout(line)
         self.link = QCheckBox("视频联动")
-        self.link.setChecked(True)
+        self.prefer_link = True
         self.link.toggled.connect(self.relink)
         line.addWidget(self.link)
         self.only = QCheckBox("按层涂画 · 仅当前层")
@@ -107,12 +108,20 @@ class ModelTools(QWidget):
         for control in (self.layer, self.slider, self.only, self.assign):
             control.setEnabled(sliced)
         self.fit.setEnabled(ready)
-        self.link.setEnabled(
-            bool(
-                sliced
-                and getattr(self.replay, "first", None)
-                and (not self.total or self.total == self.view.geo.layers)
-            )
+        bound = (self.replay.clip or {}).get("bound")
+        matches = not bound or (sliced and tuple(bound) == (
+            self.view.geo.ref["blob"], self.view.geo.ref["plate"]
+        ))
+        can_link = bool(sliced and self.replay.first and matches
+                        and (not self.total or self.total == self.view.geo.layers))
+        self.link.blockSignals(True)
+        self.link.setEnabled(can_link)
+        self.link.setChecked(can_link and self.prefer_link)
+        self.link.blockSignals(False)
+        self.link.setToolTip(
+            "视频与三维刀路双向跟随" if can_link else
+            "推算层号只适用于本盘原始切片" if not matches else
+            "需要有对应层号的录像和总层数一致的刀路"
         )
         self.size_control.setEnabled(ready)
         self.undo.setEnabled(False)
@@ -215,6 +224,8 @@ class ModelTools(QWidget):
                 self.note.setText(
                     "刀路总层数与录像不一致，已关闭联动。请核对文件和盘号。"
                 )
+            elif geo.layers and self.replay.decoder and not self.link.isEnabled():
+                self.note.setText("未联动 · " + self.link.toolTip())
             else:
                 self.note.setText(
                     "左键涂画 · 右键旋转 · 中键平移 · 滚轮缩放 · 仅当前层可查看内部路径"
@@ -282,12 +293,18 @@ class ModelTools(QWidget):
         self.summary()
 
     def relink(self, enabled):
+        self.prefer_link = enabled
         if enabled and self.link.isEnabled():
             self.show_layer(self.replay.layer)
 
     def video_frame(self, n):
         self.last_video = n
         if self.link.isEnabled() and self.link.isChecked() and n:
+            if self.view.layer != n:
+                self.show_layer(n)
+
+    def show_missing_layer(self, n):
+        if self.link.isEnabled() and self.link.isChecked():
             self.show_layer(n)
 
     def pick_layer(self, n):
@@ -299,7 +316,7 @@ class ModelTools(QWidget):
             self.replay.drag(self.replay.first[n])
         else:
             self.replay.cancel_request()
-            self.replay.target.setValue(n)
+            self.replay.missing(n)
             self.replay.hint.setText(f"第 {n} 层无画面，视频保持原位置，三维区已切换。")
 
     def save_into(self, values):

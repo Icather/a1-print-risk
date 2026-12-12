@@ -286,8 +286,8 @@ def api(store, action, data, *, desktop_preview=False):
                 if data.get("annotation") is not None:
                     if label == "unknown":
                         raise ValueError("无法判断时请先清除标注")
-                    from .recording import timeline
-                    frames = timeline(store, row) if row["video"] else []
+                    from .timelapse import playback_map
+                    frames = playback_map(store, row)[0] if row["video"] else []
                     note = validate_annotation(
                         data["annotation"], public_row(row)["layers"], bool(row["video"]),
                         frame_count=len(frames)
@@ -298,6 +298,8 @@ def api(store, action, data, *, desktop_preview=False):
                                 or not note["layer"] or frames[onset]["layer"] != note["layer"]):
                             raise ValueError("首次出现画面与层号不一致，请重新定位。")
                         evidence["onset_frame"] = onset
+                        if frames[onset].get("basis") == "gcode":
+                            evidence["onset_basis"] = "gcode"
                     evidence["annotation"] = note
                     if data.get("model_marks") is not None:
                         marks = validate_model(data["model_marks"])
