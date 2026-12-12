@@ -2,6 +2,7 @@ import importlib.util
 import io
 import os
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -59,6 +60,15 @@ class ClockTests(unittest.TestCase):
 
 @unittest.skipUnless(MEDIA, "requires the camera dependencies")
 class Captures(unittest.TestCase):
+    def wait_frame(self, replay):
+        from PySide6.QtTest import QTest
+
+        deadline = time.monotonic() + 5
+        while replay.pending:
+            self.assertLess(time.monotonic(), deadline)
+            QTest.qWait(10)
+        self.assertEqual(replay.index, replay.wanted)
+
     def setUp(self):
         from a1risk.contributions import init
 
@@ -165,6 +175,66 @@ class Captures(unittest.TestCase):
         self.assertEqual([x["layer"] for x in rec.timeline(self.store, row)], [1, 2])
 
     @unittest.skipUnless(importlib.util.find_spec("PySide6"), "desktop dependencies")
+    def test_drag_supersedes_slow_seek_and_releases_shared_previews(self):
+        os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+        from threading import Event, get_ident
+        from PySide6.QtWidgets import QApplication
+        from a1risk.dashboard import public_row, local_rows
+        from a1risk.replay_ui import Replay, clip_for_row
+
+        app = QApplication.instance() or QApplication([])
+        self.collect()
+        clip = clip_for_row(self.store, public_row(next(iter(local_rows(self.store)))))
+        player, other = Replay(), Replay()
+        self.addCleanup(player.reset)
+        self.addCleanup(other.reset)
+        player.load(clip["clip"])
+        self.wait_frame(player)
+        deck = player.reader.cache
+        deck.task.result(timeout=6)
+        self.assertIn(3, deck.images)
+        self.assertLessEqual(deck.size, deck.LIMIT)
+        other.load(clip["clip"])
+        self.assertIs(deck, other.reader.cache)
+        other.reset()
+        self.assertFalse(deck.stop.is_set())
+
+        started, release = Event(), Event()
+        calls, shown = [], []
+        ui_thread = get_ident()
+        read = player.decoder.read
+        def delayed(index, cancelled):
+            calls.append((index, get_ident()))
+            if index == 1:
+                started.set()
+                release.wait(2)
+            return read(index, cancelled)
+
+        player.shown.connect(lambda pix, n: shown.append(n))
+        with patch.object(player.decoder, "read", delayed):
+            player.seek(1)
+            self.assertTrue(started.wait(1))
+            self.assertNotEqual(calls[0][1], ui_thread)
+            slider = player.position
+            slider.setSliderDown(True)
+            for index in [2, 0, 3, 1, 0, 2] * 20 + [3]:
+                slider.setValue(index)
+            player.scrub()
+            self.assertTrue(player.pending)
+            self.assertEqual(player.layer, 40)
+            slider.setSliderDown(False)
+            release.set()
+            self.wait_frame(player)
+            app.processEvents()
+        self.assertEqual([item[0] for item in calls], [1, 3])
+        self.assertTrue(shown and all(n == 3 for n in shown))
+        self.assertEqual(player.index, 3)
+        self.assertEqual(player.layer, 40)
+        player.reset()
+        self.assertTrue(deck.stop.is_set())
+        self.assertFalse(deck.images)
+
+    @unittest.skipUnless(importlib.util.find_spec("PySide6"), "desktop dependencies")
     def test_seek_paint_reopen_and_reject_false_anchor(self):
         os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
         from PySide6.QtCore import Qt
@@ -181,20 +251,24 @@ class Captures(unittest.TestCase):
         dlg = Review(None, row, {}, None, clip=clip)
         dlg.show()
         app.processEvents()
+        self.wait_frame(dlg.replay)
         self.assertEqual(dlg.replay.layer, 37)
         dlg.replay.next.click()
         dlg.replay.next.click()
+        self.wait_frame(dlg.replay)
         dlg.replay.target.setValue(39)
         dlg.replay.go.click()
         self.assertIn("没有留存", dlg.replay.hint.text())
         self.assertEqual(dlg.replay.layer, 38)
         dlg.replay.next.click()
+        self.wait_frame(dlg.replay)
         self.assertEqual(dlg.replay.layer, 40)
         self.assertIn("39", dlg.replay.hint.text())
         dlg.take.click()
         dlg.toggle("spaghetti")
         QTest.mouseClick(dlg.canvas, Qt.LeftButton, pos=dlg.canvas.rect().center())
         dlg.replay.prev.click()
+        self.wait_frame(dlg.replay)
         self.assertFalse(dlg.undo.isEnabled())
         dlg.layer.setValue(38)
         self.assertIsNone(dlg.onset)
@@ -209,7 +283,9 @@ class Captures(unittest.TestCase):
         row = public_row(next(iter(local_rows(self.store))))
         self.assertEqual(row["onset_frame"], 2)
         second = Review(None, row, {}, None, clip=clip, index=row["onset_frame"])
+        self.wait_frame(second.replay)
         self.assertEqual(second.replay.layer, 38)
         second.replay.next.click()
+        self.wait_frame(second.replay)
         self.assertTrue(second.undo.isEnabled())
         second.reject()

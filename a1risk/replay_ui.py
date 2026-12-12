@@ -1,8 +1,10 @@
 """In-process local playback. Only a matching per-frame index supplies layer numbers."""
+import threading
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 
 import av
-from PySide6.QtCore import Qt, QTimer, Signal
+from PySide6.QtCore import QBuffer, QIODevice, Qt, QTimer, Signal
 from PySide6.QtGui import QImage, QPixmap
 from PySide6.QtWidgets import QSlider, QSpinBox, QWidget
 
@@ -30,12 +32,81 @@ def display_time(seconds):
     return f"{minutes:02d}:{ms // 1000:02d}.{ms % 1000:03d}"
 
 
+def _image(frame, width=None):
+    """Detach pixels from FFmpeg. Only the GUI thread constructs a QPixmap."""
+    width = width or frame.width
+    height = max(1, round(frame.height * width / frame.width))
+    rgb = frame.reformat(width=width, height=height, format="rgb24")
+    plane = rgb.planes[0]
+    return QImage(memoryview(plane), width, height, plane.line_size, QImage.Format_RGB888).copy()
+
+
+class PreviewCache:
+    """One bounded in-memory scrub cache, shared by the viewer and its review dialog."""
+
+    LIMIT = 32 * 1024 * 1024
+
+    def __init__(self):
+        self.images = {}
+        self.size = 0
+        self.users = 0
+        self.stop = threading.Event()
+        self.task = None
+
+    def acquire(self, clip, decoder):
+        self.users += 1
+        if self.users != 1 or decoder.count > 1800:
+            return
+        # A separate container lets playback seek while the preview scans forward.
+        pool = ThreadPoolExecutor(1, thread_name_prefix="replay-thumbnail")
+        self.task = pool.submit(self.build, clip["path"], decoder.rate, decoder.count)
+        pool.shutdown(wait=False)
+
+    def release(self):
+        self.users -= 1
+        if self.users == 0:
+            self.stop.set()
+            self.images.clear()
+
+    def build(self, path, rate, count):
+        try:
+            with av.open(path) as container:
+                stream = container.streams.video[0]
+                stream.thread_count = 2
+                stream.thread_type = "AUTO"
+                width = min(stream.width, 640, max(160, int(11000 / count**.5)))
+                for frame in container.decode(stream):
+                    if self.stop.is_set():
+                        return
+                    if frame.pts is None:
+                        continue
+                    seconds = float((frame.pts - (stream.start_time or 0)) * stream.time_base)
+                    index = round(seconds * rate)
+                    if not 0 <= index < count or abs(seconds - index / rate) > .0005:
+                        continue
+                    buf = QBuffer()
+                    buf.open(QIODevice.WriteOnly)
+                    if not _image(frame, width).save(buf, "JPEG", 82):
+                        return
+                    data = bytes(buf.data())
+                    if self.stop.is_set() or self.size + len(data) > self.LIMIT:
+                        return
+                    self.images[index] = data
+                    self.size += len(data)
+        except (OSError, ValueError, RuntimeError, IndexError):
+            # Previews are optional. The foreground request still verifies the original PTS.
+            return
+
+
 class Decoder:
     def __init__(self, clip):
         self.container = av.open(clip["path"])
         try:
             self.stream = self.container.streams.video[0]
-            self.stream.thread_count = 2
+            self.intra = self.stream.codec_context.name in ("mjpeg", "png", "rawvideo")
+            self.stream.thread_count = 1 if self.intra else 4
+            if not self.intra:
+                self.stream.thread_type = "AUTO"
             self.frames = clip["frames"]
             self.rate = RATE if self.frames else float(self.stream.average_rate or 25)
             self.rate = max(.1, min(120, self.rate))
@@ -54,13 +125,17 @@ class Decoder:
     def close(self):
         self.container.close()
 
-    def read(self, index):
+    def read(self, index, cancelled=None):
         target = index / self.rate
-        if index != self.last + 1 or self.iterator is None:
+        step = index - self.last
+        if self.iterator is None or not 1 <= step <= (1 if self.intra else 12):
             offset = int(target / float(self.stream.time_base) + .00001)
             self.container.seek(offset + (self.stream.start_time or 0), stream=self.stream)
             self.iterator = self.container.decode(self.stream)
         for frame in self.iterator:
+            if cancelled is not None and cancelled.is_set():
+                self.iterator = None
+                return None
             stamp = (float((frame.pts - (self.stream.start_time or 0)) * self.stream.time_base)
                      if frame.pts is not None else None)
             if stamp is not None and stamp + .0005 < target:
@@ -68,16 +143,51 @@ class Decoder:
             if self.frames and (stamp is None or abs(stamp - target) > .0005):
                 raise ValueError("解码时间与层号索引不一致，已停止定位")
             self.last = index
-            image = frame.to_image().convert("RGB")
-            raw = image.tobytes()
-            pix = QPixmap.fromImage(QImage(raw, image.width, image.height, image.width * 3,
-                                           QImage.Format_RGB888))
-            return pix, stamp if stamp is not None else target
+            return _image(frame), stamp if stamp is not None else target
         raise ValueError("该时刻没有可解码画面")
+
+
+class Reader:
+    """A single owner serializes FFmpeg seeks. Superseded requests never queue up."""
+
+    def __init__(self, clip, decoder):
+        self.decoder = decoder
+        self.cache = clip.get("_cache")
+        if self.cache is None or self.cache.stop.is_set():
+            self.cache = clip["_cache"] = PreviewCache()
+        self.cache.acquire(clip, decoder)
+        self.pool = ThreadPoolExecutor(1, thread_name_prefix="replay-seek")
+        self.job = self.cancel = None
+        self.closed = False
+
+    def discard(self):
+        if self.cancel is not None:
+            self.cancel.set()
+            self.job.cancel()
+
+    def request(self, index):
+        self.discard()
+        self.cancel = threading.Event()
+        self.job = self.pool.submit(self.decoder.read, index, self.cancel)
+        return self.job
+
+    def close(self):
+        if self.closed:
+            return
+        self.closed = True
+        self.discard()
+        self.cache.release()
+        try:
+            self.pool.submit(self.decoder.close)
+        except RuntimeError:
+            # Interpreter shutdown has joined the executor before Qt destroyed the window.
+            self.decoder.close()
+        self.pool.shutdown(wait=False)
 
 
 class Replay(QWidget):
     shown = Signal(object, int)
+    locating = Signal(bool)
 
     def __init__(self):
         super().__init__()
@@ -85,6 +195,20 @@ class Replay(QWidget):
         self.timer.setTimerType(Qt.PreciseTimer)
         self.timer.timeout.connect(self.tick)
         self.decoder = self.clip = self.index = self.layer = None
+        self.reader = self.future = self.wanted = None
+        self.pending = False
+        self.play_step = False
+        self.poll = QTimer(self)
+        self.poll.setInterval(8)
+        self.poll.timeout.connect(self.complete)
+        self.preview = QTimer(self)
+        self.preview.setSingleShot(True)
+        self.preview.setInterval(25)
+        self.preview.timeout.connect(self.scrub)
+        self.settle = QTimer(self)
+        self.settle.setSingleShot(True)
+        self.settle.setInterval(65)
+        self.settle.timeout.connect(self.fetch)
         box = layout(self, gap=4)
         info = layout(horizontal=True, gap=6)
         box.addLayout(info)
@@ -93,13 +217,14 @@ class Replay(QWidget):
         self.position = QSlider(Qt.Horizontal)
         self.position.setAccessibleName("录像进度，左右键逐帧查看")
         box.addWidget(self.position)
-        self.position.valueChanged.connect(self.seek)
+        self.position.valueChanged.connect(self.drag)
         self.position.sliderPressed.connect(self.pause)
+        self.position.sliderReleased.connect(self.fetch)
         tools = layout(horizontal=True, gap=5)
         box.addLayout(tools)
         self.play = button(tools, "播放", self.toggle, "primary")
-        self.prev = button(tools, "上一帧", lambda: self.seek(self.index - 1))
-        self.next = button(tools, "下一帧", lambda: self.seek(self.index + 1))
+        self.prev = button(tools, "上一帧", lambda: self.seek(self.wanted - 1))
+        self.next = button(tools, "下一帧", lambda: self.seek(self.wanted + 1))
         tools.addStretch()
         self.target = QSpinBox()
         self.target.setSuffix(" 层")
@@ -116,8 +241,11 @@ class Replay(QWidget):
 
     def reset(self):
         self.pause()
-        if self.decoder:
-            self.decoder.close()
+        self.cancel_request()
+        if self.reader:
+            self.destroyed.disconnect(self.reader.close)
+            self.reader.close()
+        self.reader = self.wanted = None
         self.decoder = self.clip = self.index = self.layer = None
         self.hide()
 
@@ -144,8 +272,12 @@ class Replay(QWidget):
         self.position.setRange(0, decoder.count - 1)
         self.position.blockSignals(False)
         self.timer.setInterval(max(1, round(1000 / decoder.rate)))
+        self.reader = Reader(clip, decoder)
+        self.destroyed.connect(self.reader.close)
+        self.info.setText("正在打开画面…")
+        self.hint.clear()
         self.show()
-        self.render(max(0, min(index, decoder.count - 1)))
+        self.seek(max(0, min(index, decoder.count - 1)))
 
     def jump(self):
         self.pause()
@@ -159,51 +291,132 @@ class Replay(QWidget):
         if self.timer.isActive():
             self.pause()
         else:
-            if self.index == self.decoder.count - 1:
+            if self.wanted == self.decoder.count - 1:
                 self.seek(0)
-            if self.decoder and self.index < self.decoder.count - 1:
+            if self.decoder and self.wanted < self.decoder.count - 1:
                 self.timer.start()
                 self.play.setText("暂停")
 
     def pause(self):
         self.timer.stop()
         self.play.setText("播放")
+        # A click to draw or tag during playback must freeze the frame actually shown.
+        if self.pending and self.play_step:
+            self.cancel_request()
+            self.set_position(self.index)
 
     def hideEvent(self, event):
         self.pause()
         super().hideEvent(event)
 
     def tick(self):
-        if self.index + 1 < self.decoder.count:
-            self.render(self.index + 1)
-        if self.decoder and self.index + 1 >= self.decoder.count:
+        if self.pending:
+            return
+        if self.index is None or self.index + 1 >= self.decoder.count:
             self.pause()
+        else:
+            self.request(self.index + 1)
 
     def seek(self, index):
         self.pause()
         if self.decoder and 0 <= index < self.decoder.count:
-            self.render(index)
+            self.request(index)
 
-    def render(self, index):
-        try:
-            pix, pts = self.decoder.read(index)
-        except (ValueError, OSError, RuntimeError, IndexError) as exc:
-            self.pause()
-            self.position.blockSignals(True)
-            self.position.setValue(self.index or 0)
-            self.position.blockSignals(False)
-            self.hint.setText("该帧无法定位，画面停留在上一次成功解码的位置。")
-            if self.index is None:
-                self.reset()
-                raise ValueError("录像和索引无法核对，请检查本地文件。") from exc
-            return
-        self.index = index
+    def cancel_request(self):
+        self.poll.stop()
+        self.preview.stop()
+        self.settle.stop()
+        if self.reader:
+            self.reader.discard()
+        self.future = None
+        self.pending = False
+        self.play_step = False
+
+    def set_position(self, index):
+        self.wanted = index
         self.position.blockSignals(True)
         self.position.setValue(index)
         self.position.blockSignals(False)
         self.prev.setEnabled(index > 0)
         self.next.setEnabled(index + 1 < self.decoder.count)
         self.play.setEnabled(self.decoder.count > 1)
+
+    def select_thumbnail(self, pct):
+        self.pause()
+        self.cancel_request()
+        if self.decoder:
+            self.index = round(pct / 100 * (self.decoder.count - 1))
+            self.set_position(self.index)
+            self.clock.setText(display_time(self.index / self.decoder.rate))
+            self.info.setText(f"普通录像 · {pct}% 采样画面")
+            self.locating.emit(False)
+
+    def drag(self, index):
+        self.pause()
+        if self.decoder:
+            self.request(index, dragging=True)
+
+    def request(self, index, dragging=False):
+        self.reader.discard()
+        self.poll.stop()
+        self.future = None
+        self.set_position(index)
+        self.play_step = self.timer.isActive()
+        if not self.pending:
+            self.pending = True
+            if not self.play_step:
+                self.locating.emit(True)
+        if not self.timer.isActive():
+            if not self.preview.isActive():
+                self.preview.start()
+        if dragging:
+            self.settle.start()
+        else:
+            self.fetch()
+
+    def scrub(self):
+        if not self.pending:
+            return
+        index = self.wanted
+        jpeg = self.reader.cache.images.get(index)
+        if jpeg is not None:
+            pix = QPixmap()
+            if pix.loadFromData(jpeg, "JPEG"):
+                self.present(index, pix, index / self.decoder.rate)
+                self.hint.setText("快速预览 · 正在定位原帧")
+                return
+        self.hint.setText(f"正在定位 {display_time(index / self.decoder.rate)} · 第 {index+1} 帧")
+        if self.decoder.intra:
+            self.fetch()
+
+    def fetch(self):
+        self.settle.stop()
+        if self.pending and self.future is None:
+            self.future = self.reader.request(self.wanted)
+            self.poll.start()
+
+    def complete(self):
+        job = self.future
+        if job is None or not job.done():
+            return
+        self.poll.stop()
+        self.preview.stop()
+        self.future = None
+        self.pending = False
+        self.play_step = False
+        try:
+            image, pts = job.result()
+        except (ValueError, OSError, RuntimeError, IndexError, TypeError):
+            self.pause()
+            self.layer = None
+            self.hint.setText("原帧无法定位，请另选时刻。当前画面不可用于填报。")
+            self.locating.emit(True)
+            return
+        self.present(self.wanted, QPixmap.fromImage(image), pts)
+        self.locating.emit(False)
+
+    def present(self, index, pix, pts):
+        self.index = index
         self.clock.setText(f"{display_time(pts)} / {display_time(self.decoder.duration)}")
         self.layer = None
         if self.decoder.frames:

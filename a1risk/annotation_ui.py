@@ -185,6 +185,7 @@ class Review(QDialog):
         self.replay = Replay()
         left.addWidget(self.replay)
         self.replay.shown.connect(self.display)
+        self.replay.locating.connect(self.locating)
         self.canvas.drawing.connect(self.replay.pause)
         self.finished.connect(lambda *_: self.replay.reset())
         self.frames = {}
@@ -284,11 +285,24 @@ class Review(QDialog):
 
     def use_frame(self):
         self.replay.pause()
+        if self.replay.pending:
+            return
         layer = self.replay.layer
         if layer and layer <= self.layer.maximum():
             self.layer.setValue(layer)
             self.onset = self.replay.index
             self.describe_onset()
+
+    def locating(self, busy):
+        self.canvas.editable = not busy and (bool(self.mapped) or not isinstance(self.canvas.pct, tuple))
+        layer = self.replay.layer
+        self.take.setEnabled(bool(not busy and layer and layer <= self.layer.maximum()))
+        if busy:
+            self.canvas.stroke = None
+            self.undo.setEnabled(False)
+            self.clear.setEnabled(False)
+        else:
+            self.update_count()
 
     def display(self, pix, index):
         key = ("frame", index)
@@ -297,7 +311,7 @@ class Review(QDialog):
         }
         self.select(key)
         layer = self.replay.layer
-        self.take.setEnabled(bool(layer and layer <= self.layer.maximum()))
+        self.take.setEnabled(bool(not self.replay.pending and layer and layer <= self.layer.maximum()))
         self.take.setText(f"用第 {layer} 层和当前帧填报" if layer else "当前画面没有层号")
 
     def sharing(self, enabled):
@@ -324,7 +338,9 @@ class Review(QDialog):
     def select(self, pct):
         if not isinstance(pct, tuple):
             self.replay.pause()
-        self.canvas.editable = bool(self.mapped or not isinstance(pct, tuple))
+            if pct is not None and self.replay.decoder:
+                self.replay.select_thumbnail(pct)
+        self.canvas.editable = not self.replay.pending and bool(self.mapped or not isinstance(pct, tuple))
         self.canvas.setCursor(Qt.CrossCursor if self.canvas.editable and pct is not None else Qt.ArrowCursor)
         self.canvas.pct = pct
         self.canvas.stroke = None
@@ -337,9 +353,11 @@ class Review(QDialog):
             b.setText(f"{pct}%" + (" •" if pct in marked else ""))
             b.setChecked(self.canvas.pct == pct)
         count = marked.count(self.canvas.pct)
-        self.undo.setEnabled(count > 0)
-        self.clear.setEnabled(count > 0)
-        if not self.canvas.editable:
+        self.undo.setEnabled(count > 0 and self.canvas.editable)
+        self.clear.setEnabled(count > 0 and self.canvas.editable)
+        if self.replay.pending:
+            self.status.setText("定位原帧后可涂绘并填报层号。")
+        elif not self.canvas.editable:
             self.status.setText("普通录像可播放预览，点击上方百分比画面后可涂绘。")
         elif len(marked) >= MAX_STROKES or self.canvas.count() >= MAX_POINTS:
             self.status.setText("本单涂绘已达上限。可撤销或清空此帧再继续。")

@@ -402,6 +402,7 @@ class Window(QMainWindow):
         ):
             return
         self.exiting = True
+        self.replay.reset()
         self.close()
         QApplication.quit()
 
@@ -630,9 +631,7 @@ class Window(QMainWindow):
         self.scale_photo()
 
     def show_frame(self, index):
-        self.replay.pause()
-        if self.replay.decoder:
-            self.replay.seek(round(list(self.frames)[index] / 100 * (self.replay.decoder.count - 1)))
+        self.replay.select_thumbnail(list(self.frames)[index])
         for i, b in enumerate(self.thumbs):
             b.setChecked(index == i)
         self.active_pct = list(self.frames)[index]
@@ -811,7 +810,7 @@ class Window(QMainWindow):
             failed = current["label"] != "visibly_complete"
         self.replay.pause()
         dlg = Review(self, current, self.frames, self.active_pct, failed, clip=self.replay.clip,
-                     index=self.replay.index or 0)
+                     index=self.replay.wanted or 0)
         try:
             if dlg.exec() == QDialog.Accepted and dlg.values:
                 if not self.row or (current["id"], current["version"]) != (
