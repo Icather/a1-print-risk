@@ -1,8 +1,10 @@
 # a1炸单检测套件
 
-**[下载 Windows x64 便携版](https://github.com/Icather/a1-print-risk/releases/latest)** · [使用说明](便携版使用说明.txt) · [历史版本](https://github.com/Icather/a1-print-risk/releases)
+**[下载 Windows x64 便携版](https://github.com/Icather/a1-print-risk/releases/latest)** · [使用说明](便携版使用说明.txt) · [更新日志与迁移步骤](更新日志.md) · [历史版本](https://github.com/Icather/a1-print-risk/releases)
 
-请下载发布页附件中的 Windows x64 ZIP，完整解压后运行 `a1炸单检测套件.exe`。GitHub 自动生成的 Source code 压缩包仅包含源码。0.2 和 0.3 版采集器已停用，升级时保留原有运行数据和外部附件，避免两个版本重复采集。
+**v0.8.5** 支持录像与三维刀路双向联动、同层逐帧查看、按层涂画和空闲摄像头预览。桌面界面可独立升级，正在运行的采集器保持原版本。
+
+首次使用请下载发布页附件中的 Windows x64 ZIP，完整解压后运行 `a1炸单检测套件.exe`。GitHub 自动生成的 Source code 压缩包仅包含源码。已有记录请先看[迁移步骤](更新日志.md)，保留原有运行数据和外部附件。0.2 和 0.3 版采集器已停用。
 
 给定一盘 Bambu Lab A1 的 `.gcode.3mf`，在开打前查同刀路的历史结果，并逐步验证能否提前识别容易炸单的任务。第一版可以独立用于积累样本。每一次实打都有自己的 ID，同一个文件重打十次会留下十次结果。
 
