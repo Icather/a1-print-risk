@@ -72,7 +72,7 @@ function render() {
     const b=button($("jobs"),"",()=>{selected=row;render();},"job"+(row===selected?" on":""));
     tag(b,"span",row.excluded?"已排除":row.status,"tag"+(row.usable&&!row.excluded?" good":""));
     tag(b,"strong",time(row.day)); tag(b,"p",printName(row));
-    tag(b,"p",(stateNames[row.state]||row.state)+" · "+(row.video?"有录像":"暂无录像"));
+    tag(b,"p",(stateNames[row.state]||row.state)+" · "+(row.video?"已归档录像":row.capture?.text||(row.state==="printing"?"尚未归档":"暂无录像")));
   }
   $("none").hidden=!!selected; $("detail").hidden=!selected;
   $("none").querySelector("h2").textContent=info.records.length?"此筛选下暂无记录":"这里还没有打印记录";
@@ -92,14 +92,14 @@ function render() {
   $("causes").hidden=true;
   document.querySelectorAll("[data-label]").forEach(b=>{
     b.classList.toggle("on",r.label===b.dataset.label);
-    b.disabled=r.state==="printing";
+    b.disabled=r.state==="printing"||!!r.capture?.finalizing;
   });
-  if (loaded!==r.id+r.version) loadFrames(r);
+  if (loaded!==r.id+r.version+(r.capture?.text||"")) loadFrames(r);
 }
 async function loadFrames(r){
-  const id=loaded=r.id+r.version;
+  const id=loaded=r.id+r.version+(r.capture?.text||"");
   $("thumbs").replaceChildren(); $("photo").hidden=true; $("empty").hidden=false;
-  $("empty").textContent=r.video?"正在读取本机录像…":"暂无录像，可根据现场结果复核";
+  $("empty").textContent=r.video?"正在读取本机录像…":r.capture?.text||(r.state==="printing"?"本盘尚未归档 · 暂无跟拍状态":"暂无录像，可根据现场结果复核");
   if(!r.video) return;
   try {
     const res=await api("frames",{id:r.id});
@@ -124,7 +124,7 @@ async function refresh(){
   $("record").textContent=rec.running?(rec.paused?"正在停止…":"记录已开 · 点击关闭"):"记录已关 · 点击开启";
   $("record").disabled=rec.running&&rec.paused;
   const n=info.records.filter(r=>r.usable&&!r.excluded&&r.origin==="human").length;
-  $("desc").textContent=info.records.length+" 次实打 · "+info.records.filter(r=>r.video).length+" 段录像 · "+n+" 条可贡献的人工样本";
+  $("desc").textContent=info.records.length+" 次实打 · 已归档录像 "+info.records.filter(r=>r.video).length+" 段 · "+n+" 条可贡献的人工样本";
   $("receiver").textContent="接收库已复核 "+info.received+" 条 · 自动同步"+(info.auto?"已开启":"已关闭");
   $("warning").textContent=info.error||rec.error||"";
   $("warning").hidden=!$("warning").textContent;

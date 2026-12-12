@@ -165,6 +165,83 @@ class PortableTests(unittest.TestCase):
             QTest.qWait(15)
         self.assertFalse(window.warning.isVisible(), window.warning.text())
 
+    def test_live_frame_follows_index_not_record_version(self):
+        from io import BytesIO
+        from PIL import Image
+        from a1risk import dashboard, desktop, recording
+        from a1risk.portable import Window
+
+        self.add_run()
+        self.store.record_run("fixture", {"id": 3, "status": "printing"})
+        live = {"stage": "printing", "source": "fixture", "run": 3, "video_enabled": True}
+        (self.root / "连续采集.json").write_text(json.dumps(live), encoding="utf8")
+        rec = desktop.discover.return_value
+        rec.update(running=True, stage="printing", video_enabled=True, camera_frames=0)
+        window = Window(self.root)
+        self.addCleanup(window.tray.hide)
+        self.addCleanup(window.deleteLater)
+        window.show()
+        self.wait_idle(window)
+        window.jobs.setCurrentRow(next(i for i, row in enumerate(window.rows)
+                                       if row["id"] == dashboard.rid(live)))
+        self.assertIn("等待首帧", window.photo.text())
+        version = window.row["version"]
+        folder = recording.staging(self.root, live)
+        folder.mkdir(parents=True)
+        for seq, color in ((1, "blue"), (2, "red")):
+            image = BytesIO()
+            Image.new("RGB", (48, 32), color).save(image, "JPEG")
+            name = f"{seq:05d}_层{seq}.jpg"
+            (folder / name).write_bytes(image.getvalue())
+            with (folder / "帧索引.jsonl").open("a", encoding="utf8") as f:
+                print(json.dumps({"time": f"2026-12-12T11:42:0{seq}+08:00",
+                                  "layer": seq, "frame": name}), file=f)
+            window.refresh()
+            self.wait_idle(window)
+            self.assertEqual(window.row["version"], version)
+            self.assertFalse(window.row["video"])
+            self.assertIn(f"第 {seq} 层", window.capture_note.text())
+            self.assertIn(f"已保留 {seq} 帧", window.capture_note.text())
+            self.assertTrue(window.capture_note.isVisible())
+            self.assertFalse(window.annotate.isEnabled())
+            pixel = window.picture.toImage().pixelColor(0, 0)
+            self.assertGreater(pixel.red() if seq == 2 else pixel.blue(), 220)
+        summary = dashboard.api(self.store, "summary", {"desktop_preview": True})
+        self.assertNotIn("jpeg", json.dumps(summary))
+        window.jobs.setCurrentRow(next(i for i, row in enumerate(window.rows)
+                                       if row["id"] != dashboard.rid(live)))
+        self.assertTrue(window.capture_note.isHidden())
+        self.assertIn("无录像", window.photo.text())
+        self.assertIsNone(window.picture)
+        rec.update(running=False)
+        window.exiting = True
+        window.close()
+
+    def test_preview_quiet_stopped_or_archiving(self):
+        from a1risk import dashboard, recording
+
+        live = {"stage": "printing", "source": "fixture", "run": 5}
+        rec = {"running": True, "camera_status": "等待本盘新鲜层号", "camera_frames": 4}
+        self.assertIn("等待层号更新", dashboard.capture_status(self.root, live, rec)["text"])
+        with patch.object(recording, "latest_preview") as peek:
+            for extra in ({"paused": True}, {"running": False}, {"cloud": True},
+                          {"video_enabled": False}):
+                status = dashboard.capture_status(self.root, live, dict(rec, **extra), pixels=True)
+                self.assertNotIn("jpeg", status)
+            peek.assert_not_called()
+        live["stage"] = "collecting"
+        self.assertIn("正在归档", dashboard.capture_status(self.root, live, rec)["text"])
+        folder = recording.staging(self.root, live)
+        folder.mkdir(parents=True)
+        index = folder / "帧索引.jsonl"
+        row = {"layer": 1, "frame": "00001_层1.jpg", "time": "2026-01-01T12:00:00"}
+        (folder / row["frame"]).write_bytes(b"\xff\xd8jpeg\xff\xd9")
+        index.write_text(json.dumps(row) + '\n{"time":', encoding="utf8")
+        self.assertEqual(recording.latest_preview(self.root, live)["count"], 1)
+        row["frame"] = "../00001_层1.jpg"
+        index.write_text(json.dumps(row) + "\n", encoding="utf8")
+        self.assertIsNone(recording.latest_preview(self.root, live, pixels=True))
+
     def test_native_review_filter_and_exclusion(self):
         from PySide6.QtCore import QTimer
         from PySide6.QtWidgets import QPushButton

@@ -13,7 +13,7 @@ import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-from . import desktop, privacy
+from . import desktop, privacy, recording
 from .annotations import FRAME_PCT, validate_annotation, validate_model
 from .baseline import evaluate, reference_groups
 from .contributions import (
@@ -141,12 +141,48 @@ def automatic_vision(root):
                 configure(store, vision_error=f"本机视觉分析暂不可用。{type(exc).__name__}")
 
 
-def api(store, action, data):
+def capture_status(root, live, rec, *, pixels=False):
+    """Preview is transient and never counts as an archived recording or review evidence."""
+    if rec.get("paused") or privacy.paused(root) or (root / "停止设备采集").exists():
+        return {"text": "记录已关闭 · 未归档"}
+    if not rec.get("running"):
+        return {"text": "采集器未运行 · 本盘尚未归档"}
+    if rec.get("cloud"):
+        return {"text": "云端连接仅记录打印状态，不采集录像"}
+    if not rec.get("video_enabled", True) or (root / "停止本盘跟拍").exists():
+        return {"text": "本盘未开启跟拍" if not rec.get("video_enabled", True) else "本盘跟拍已停止"}
+    finalizing = live["stage"] == "collecting"
+    frame = recording.latest_preview(root, live, pixels=pixels) or {}
+    count = frame.get("count", rec.get("camera_frames") or 0)
+    if count:
+        rec["camera_frames"] = count
+    status = rec.get("camera_status") or ""
+    if finalizing:
+        status = "正在归档录像"
+    elif status == "等待本盘新鲜层号":
+        status = "等待层号更新" if count else "等待首个有效层号"
+    elif status in ("", "直连抽帧中", "等待打印"):
+        status = "正在跟拍" if count else "等待首帧"
+    text = f"{status} · 已保留 {count} 帧" if count else status
+    if frame:
+        text += f" · 最近画面 第 {frame['layer']} 层 {frame['time'][11:19]}"
+    if not finalizing and (count or status in ("等待首帧", "等待首个有效层号", "正在连接相机")):
+        text += " · 归档后可回放"
+    return dict(frame, text=text, finalizing=finalizing)
+
+
+def api(store, action, data, *, desktop_preview=False):
     if action == "summary":
         prefs = settings(store)
-        info = desktop.discover(store.root)
+        live = desktop.state(store.root)
+        info = desktop.discover(store.root, live=live)
+        records = [public_row(r) for r in local_rows(store)]
+        if live.get("stage") in ("printing", "collecting") and live.get("source") and live.get("run"):
+            active = next((r for r in records if r["id"] == rid(live)), None)
+            if active and not active["video"]:
+                active["capture"] = capture_status(store.root, live, info, pixels=desktop_preview)
         return {
-            "records": [public_row(r) for r in local_rows(store)],
+            "records": records,
             "recorder": info,
             "key": author(store),
             "auto": prefs.get("auto", ""),
@@ -304,6 +340,7 @@ class Dashboard(BaseHTTPRequestHandler):
             "/": ("index.html", "text/html"),
             "/app.js": ("app.js", "text/javascript"),
             "/app.js?v=0.6.0": ("app.js", "text/javascript"),
+            "/app.js?v=0.8.3": ("app.js", "text/javascript"),
             "/app.css": ("app.css", "text/css"),
         }
         if self.path not in assets or self.headers.get("Host") != self.server.hostport:

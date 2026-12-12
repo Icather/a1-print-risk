@@ -140,6 +140,40 @@ def staging(root, state):
     return Path(root) / "相机暂存" / key
 
 
+def latest_preview(root, state, *, pixels=False):
+    """Read only the last committed line. The recorder writes the JPEG before its index."""
+    folder = staging(root, state)
+    index = folder / "帧索引.jsonl"
+    try:
+        if not index.is_file() or index.resolve() != index.absolute():
+            return None
+        with index.open("rb") as f:
+            f.seek(max(0, f.seek(0, 2) - 8192))
+            tail = f.read(8192).rpartition(b"\n")[0].rstrip()
+        if not tail:
+            return None
+        entry = json.loads(tail.rsplit(b"\n", 1)[-1])
+        layer = number(entry["layer"])
+        name = entry["frame"]
+        seq = int(name.split("_", 1)[0])
+        if not layer or seq < 1 or name != f"{seq:05d}_层{layer}.jpg":
+            return None
+        stamp = datetime.fromisoformat(entry["time"]).astimezone()
+        path = folder / name
+        if path.is_symlink() or not path.is_file():
+            return None
+        result = {"count": seq, "layer": layer, "time": stamp.isoformat()}
+        if pixels:
+            with path.open("rb") as image:
+                data = image.read(8 * 1024 * 1024 + 1)
+            if len(data) <= 8 * 1024 * 1024 and data.startswith(b"\xff\xd8") and data.endswith(b"\xff\xd9"):
+                result["jpeg"] = data
+        return result
+    except (OSError, ValueError, TypeError, KeyError, AttributeError, OverflowError):
+        # A partial index, a disappearing file during archival or a damaged row is not fatal.
+        return None
+
+
 def archive(store, state):
     """Remux the original JPEGs without re-encoding, interpolation or B frames."""
     folder = staging(store.root, state)

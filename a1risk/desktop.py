@@ -107,10 +107,11 @@ def check_identity(root, host, serial):
             raise ValueError("这台打印机已绑定其他样本库")
 
 
-def discover(root, *, fleet=False):
+def discover(root, *, fleet=False, live=None):
     import psutil
 
-    live = state(root)
+    if live is None:
+        live = state(root)
     hosts = set()
     ca = None
     workers = set()

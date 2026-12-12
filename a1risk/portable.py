@@ -155,7 +155,9 @@ class Operation(QRunnable):
                 self.result.ready.emit(self.callback, True, "")
                 return
             with open_store(self.root) as store:
-                if self.action == "forecast":
+                if self.action == "summary":
+                    value = dashboard.api(store, "summary", {}, desktop_preview=True)
+                elif self.action == "forecast":
                     value = forecast(store, self.params["path"])
                 elif self.action == "frames":
                     value = clip_for_row(store, self.params)
@@ -335,6 +337,9 @@ class Window(QMainWindow):
         self.photo.setAlignment(Qt.AlignCenter)
         self.photo.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Ignored)
         self.photo.setMinimumHeight(95)
+        self.capture_note = label(details, "", "accent", True)
+        self.capture_note.setAlignment(Qt.AlignCenter)
+        self.capture_note.hide()
         self.replay = Replay()
         self.replay.shown.connect(self.show_video_frame)
         details.addWidget(self.replay)
@@ -548,6 +553,9 @@ class Window(QMainWindow):
             self.status.setText("本地处理  ·  原始切片与录像留在本机")
         rec, records = info["recorder"], info["records"]
         running = rec["running"]
+        interval = 4000 if running and rec.get("stage") in ("printing", "collecting") else 15000
+        if self.ticker.interval() != interval:
+            self.ticker.setInterval(interval)
         self.upgrade.setText("升级界面 · 不停录" if running else "独立升级")
         if (
             running
@@ -605,7 +613,7 @@ class Window(QMainWindow):
             return
         n = sum(self.eligible(r) for r in records)
         self.count.setText(
-            f"共 {len(records)} 盘   ·   {sum(r['video'] for r in records)} 段录像   ·   {n} 条人工复核可贡献"
+            f"共 {len(records)} 盘   ·   已归档录像 {sum(r['video'] for r in records)} 段   ·   {n} 条人工复核可贡献"
         )
         self.show_rows(self.filter)
 
@@ -640,14 +648,16 @@ class Window(QMainWindow):
 
     def select(self, index):
         self.row = r = self.rows[index] if index >= 0 else None
+        capture = (r or {}).get("capture") or {}
+        reviewable = bool(r and r["state"] in FINISHED and not capture.get("finalizing"))
         for key, btn in self.choices.items():
             btn.setChecked(bool(r and r["label"] == key))
-            btn.setEnabled(bool(r and r["state"] in FINISHED))
+            btn.setEnabled(reviewable)
         self.exclude.setEnabled(bool(r))
         self.attach_btn.setVisible(
             bool(r and r["state"] in FINISHED and not r["has_slice"])
         )
-        self.annotate.setEnabled(bool(r and r["state"] in FINISHED))
+        self.annotate.setEnabled(reviewable)
         self.exclude.setText("恢复贡献" if r and r["excluded"] else "排除此单")
         self.title.setText(description(r) if r else "此筛选下暂无记录")
         self.subtitle.setText(
@@ -682,6 +692,8 @@ class Window(QMainWindow):
                 verdict += "  ·  " + ISSUES[r["reason"]]
         self.verdict.setText(verdict)
         key = (r["id"], r["version"]) if r else ()
+        if capture:
+            key += (capture["text"], capture.get("time"), bool(capture.get("jpeg")))
         if self.frame_key == key:
             return
         self.frame_key, self.picture, self.frames, self.active_pct = key, None, {}, None
@@ -689,6 +701,21 @@ class Window(QMainWindow):
         for b in self.thumbs:
             b.hide()
         self.photo.clear()
+        self.capture_note.hide()
+        self.capture_note.clear()
+        if capture:
+            pix = QPixmap()
+            if capture.get("jpeg") and pix.loadFromData(capture["jpeg"], "JPG"):
+                self.picture = pix
+                self.scale_photo()
+                self.capture_note.setText(capture["text"])
+                self.capture_note.show()
+            else:
+                self.photo.setText(capture["text"])
+            return
+        if r and r["state"] == "printing" and not r["video"]:
+            self.photo.setText("本盘尚未归档 · 暂无跟拍状态")
+            return
         if not r or not r["video"]:
             self.photo.setText(
                 (
