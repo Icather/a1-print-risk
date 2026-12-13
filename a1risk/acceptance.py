@@ -13,7 +13,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from .local_printer import Storage, credentials, request_status, telemetry
-from . import layer_stats, privacy, recording
+from . import calibration, layer_stats, privacy, recording
 from .store import open_store
 
 ACTIVE = {"PREPARE", "RUNNING", "PAUSE", "SLICING"}
@@ -294,7 +294,8 @@ def monitor(args):
                     s["confirmed_file"] = s["report"]["gcode_file"]
                 if s["stage"] == "printing":
                     layer_stats.observe(store, s, event)
-                if direct and s["stage"]=="printing" and machine in ACTIVE and q.consumed:
+                calibrating = args.live and calibration.recognized(s)
+                if direct and not calibrating and s["stage"]=="printing" and machine in ACTIVE and q.consumed:
                     if camera is None:
                         camera = recording.Camera(store.root,q,args.host,ctx,code)
                         camera.start(s)
@@ -306,13 +307,16 @@ def monitor(args):
                     if camera:
                         camera.finish(store,s)
                         camera = None
-                    elif direct and not s.get("video"):
+                    elif direct and not calibrating and not s.get("video"):
                         try:
                             recording.archive(store,s)
                         except Exception as exc:
                             s["camera_status"] = "直连录像未归档 · " + type(exc).__name__
                     record(store,s)
                     due = 0
+                    if calibrating:
+                        s = close_live_run(store.root, s)
+                        persist = 0
                 if s["stage"] == "collecting" and machine in ACTIVE:
                     s.update(stage="ambiguous",reason="前一单归档尚未完成，设备已开始另一单")
                 if time.monotonic() >= due:
@@ -332,16 +336,19 @@ def monitor(args):
                             s.update(stage="printing",run=time.time_ns()//1000000,started=None,
                                 observed_at=now(),baseline_phase="during_print",before_video=None,
                                 before_packages={},allow_device_file=True)
+                            if calibrating:
+                                s["confirmed_file"] = calibration.FILENAME
                             record(store,s)
                             layer_stats.observe(store, s, event)
-                            if direct:
+                            if direct and not calibrating:
                                 camera = recording.Camera(store.root,q,args.host,ctx,code)
                                 camera.start(s)
-                            _, s["before_video"] = live_baseline(args.host,code,ctx,not args.no_video)
+                            if not calibrating:
+                                _, s["before_video"] = live_baseline(args.host,code,ctx,not args.no_video)
                             due = 0
                         elif s["stage"] == "pairing" and not machine and time.monotonic()-connected_since > 30:
                             raise TimeoutError("已订阅但尚未读到打印机状态，请检查局域网访问权限")
-                        elif s["stage"] in ("printing","collecting") and (not s.get("package") or s["stage"]=="collecting"):
+                        elif not calibrating and s["stage"] in ("printing","collecting") and (not s.get("package") or s["stage"]=="collecting"):
                             with Storage(args.host,code,ctx) as ftp:
                                 if not s.get("package") and (not args.live or s.get("confirmed_file")):
                                     match_package(store,ftp,s,folder if not args.live or args.studio_watch else None)

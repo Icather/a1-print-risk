@@ -13,6 +13,7 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import (
     Ed25519PublicKey,
 )
 
+from . import calibration
 from .annotations import ISSUES, validate_annotation
 
 FORMAT = "a1risk/1"
@@ -114,9 +115,9 @@ def features(raw):
     return result
 
 
-def local_rows(store):
+def local_rows(store, *, calibrations=None, live=None):
     # Identical evidence and a unique selected plate are required when linking labels.
-    return store.db.execute("""
+    rows = store.db.execute("""
         SELECT r.source,r.run,r.state,r.started,r.ended,r.video,r.chosen_plate,
                p.plate,p.toolpath,p.features,o.id AS observation,o.origin,o.label,o.evidence,
                o.video AS reviewed_video,x.excluded,x.sample,x.rev
@@ -131,6 +132,14 @@ def local_rows(store):
         LEFT JOIN exchange x ON (r.source,r.run)=(x.source,x.run)
         ORDER BY COALESCE(r.ended,r.started,'9999') DESC,r.run DESC
     """).fetchall()
+    prints = []
+    for row in rows:
+        event = calibration.identify(store.root, row, live)
+        if event is None:
+            prints.append(row)
+        elif calibrations is not None:
+            calibrations.append(event)
+    return prints
 
 
 def candidate(row):

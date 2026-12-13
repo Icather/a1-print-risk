@@ -7,7 +7,7 @@ from . import privacy
 # Device deltas are untrusted. A speed level is not a percentage.
 LIMITS = {
     "layer_num": (0, 50000),
-    "total_layer_num": (1, 50000),
+    "total_layer_num": (0, 50000),  # A zero count is evidence for built-in calibration.
     "spd_mag": (1, 1000),
     "spd_lvl": (1, 4),
     "nozzle_temper": (0, 500),
@@ -66,7 +66,7 @@ def observe(store, state, event):
         current.pop("layer_num", None)
         return
     n = current.get("layer_num")
-    if not n or n > current.get("total_layer_num", 50000):
+    if not n or n > (current.get("total_layer_num") or 50000):
         return
     stamp = getattr(event, "received_ms", None) or time.time_ns() // 1_000_000
     changed = machine != prev.get("state") or any(current.get(k) != prev.get(k) for k in IMMEDIATE)

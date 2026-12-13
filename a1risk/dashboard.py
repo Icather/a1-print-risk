@@ -14,6 +14,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 from . import desktop, privacy, recording
+from . import calibration
 from .annotations import FRAME_PCT, custom_issue, validate_annotation, validate_model
 from .baseline import evaluate, reference_groups
 from .contributions import (
@@ -177,7 +178,9 @@ def api(store, action, data, *, desktop_preview=False):
         prefs = settings(store)
         live = desktop.state(store.root)
         info = desktop.discover(store.root, live=live)
-        records = [public_row(r) for r in local_rows(store)]
+        calibrations = []
+        rows = local_rows(store, calibrations=calibrations, live=live)
+        records = [public_row(r) for r in rows]
         if live.get("stage") in ("printing", "collecting") and live.get("source") and live.get("run"):
             if desktop_preview and info.get("running") and not info.get("paused") and live["stage"] == "printing":
                 last = store.db.execute(
@@ -192,6 +195,7 @@ def api(store, action, data, *, desktop_preview=False):
                 active["capture"] = capture_status(store.root, live, info, pixels=desktop_preview)
         return {
             "records": records,
+            "calibration": calibration.summary(calibrations, rows, records, live, prefs),
             "recorder": info,
             "key": author(store),
             "auto": prefs.get("auto", ""),

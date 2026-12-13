@@ -39,10 +39,11 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from . import dashboard, desktop, layer_stats, manual_slice, privacy, updates
+from . import calibration, dashboard, desktop, layer_stats, manual_slice, privacy, updates
 from .annotation_ui import Review, overlay
 from .annotations import ISSUES, stroke_key
 from .bambu_ui import Account
+from .calibration_ui import CalibrationDialog
 from .camera_ui import Cameras
 from .contributions import FINISHED, MAX_BYTES, canonical, init, validate
 from .desktop_ui import STYLE, Form, artwork, button, card, label, layout
@@ -165,6 +166,11 @@ class Operation(QRunnable):
                     value = clip_for_row(store, self.params)
                 elif self.action == "layer_history":
                     value = layer_stats.history(store, self.params["id"])
+                elif self.action == "calibration_limits":
+                    dashboard.configure(store,
+                        calibration_days=str(calibration.threshold(self.params["days"])),
+                        calibration_jobs=str(calibration.threshold(self.params["jobs"])))
+                    value = True
                 elif self.action == "connect":
                     value = desktop.start(store.root, **self.params)
                 elif self.action == "cloud":
@@ -215,6 +221,8 @@ class Window(QMainWindow):
         for tab in (self.review_tab, self.predict_tab):
             tab.setCheckable(True)
         self.review_tab.setChecked(True)
+        self.calibration_dialog = None
+        self.calibration_btn = button(top, "校准助手", self.show_calibration, "tab")
         top.addStretch()
         self.record_btn = button(top, "记录已关", self.toggle_recording, "tab")
         self.record_btn.setCheckable(True)
@@ -584,8 +592,28 @@ class Window(QMainWindow):
         self.refreshing = True
         self.dispatch("summary", {}, self.render)
 
+    def show_calibration(self):
+        if self.calibration_dialog is None:
+            dialog = CalibrationDialog(self, self.info["calibration"])
+            self.calibration_dialog = dialog
+            dialog.finished.connect(lambda *_: setattr(self, "calibration_dialog", None))
+        self.calibration_dialog.show()
+        self.calibration_dialog.raise_()
+        self.calibration_dialog.activateWindow()
+
+    def saved_limits(self, _):
+        self.status.setText("复查提醒已保存在本机")
+        self.refresh()
+
     def render(self, info):
         self.info = info
+        cal = info["calibration"]
+        self.calibration_btn.setText("校准助手 · 待复查" if cal["due"] else "校准助手")
+        self.calibration_btn.setToolTip(
+            "已达到自定复查条件" if cal["due"] else "查看校准历史、校准后首盘与复查提醒"
+        )
+        if self.calibration_dialog is not None:
+            self.calibration_dialog.render(cal)
         if not self.busy:
             self.centralWidget().setEnabled(True)
             self.status.setText("本地处理  ·  原始切片与录像留在本机")
