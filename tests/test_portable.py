@@ -326,6 +326,45 @@ class PortableTests(unittest.TestCase):
         self.assertEqual(dlg.values["annotation"]["layer"], 75)
         self.assertEqual(dlg.values["annotation"]["issues"], ["overhang", "nozzle_blob"])
 
+    def test_manual_issue_order_reopen_edit_and_clear(self):
+        from PySide6.QtCore import Qt
+        from PySide6.QtTest import QTest
+        from a1risk.annotation_ui import Review
+
+        row = {"layers": 75, "video": False, "reason": None}
+        dlg = Review(None, row, {}, None, fail=False)
+        self.addCleanup(dlg.deleteLater)
+        dlg.show()
+        dlg.custom.setFocus()
+        self.app.processEvents()
+        dlg.outcome.button(1).click()
+        QTest.keyClick(dlg.custom, Qt.Key_Return)
+        self.assertEqual(dlg.outcome.checkedId(), 1)
+        dlg.outcome.button(0).click()
+        dlg.custom.setText("  ")
+        dlg.save()
+        self.assertIsNone(dlg.values)
+        dlg.custom.setText("  接缝鼓包  ")
+        self.assertIn("接缝鼓包", dlg.primary.text())
+        self.assertFalse(dlg.options["other"].isEnabled())
+        dlg.options["warp"].click()
+        dlg.layer.setValue(12)
+        dlg.save()
+        self.assertEqual(dlg.values["label"], "visibly_complete")
+        self.assertEqual(dlg.values["custom_issue"], "接缝鼓包")
+        self.assertEqual(dlg.values["annotation"]["issues"], ["other", "warp"])
+        reopened = Review(None, {**row, **dlg.values}, {}, None, fail=False)
+        self.addCleanup(reopened.deleteLater)
+        self.assertEqual(reopened.custom.text(), "接缝鼓包")
+        reopened.custom.setText("接缝凹陷")
+        self.assertIn("接缝凹陷", reopened.primary.text())
+        reopened.custom.clear()
+        self.assertEqual(reopened.issues, ["warp"])
+        self.assertTrue(reopened.options["other"].isEnabled())
+        reopened.save()
+        self.assertIsNone(reopened.values["custom_issue"])
+        self.assertEqual(reopened.values["annotation"]["layer"], 12)
+
     def test_prediction_persists_during_refresh(self):
         from a1risk.portable import Window
 

@@ -9,13 +9,15 @@ from PySide6.QtWidgets import (
     QCheckBox,
     QDialog,
     QGridLayout,
+    QLineEdit,
+    QSizePolicy,
     QScrollArea,
     QSpinBox,
     QSplitter,
     QWidget,
 )
 
-from .annotations import ISSUES, SCALE, stroke_key, validate_annotation
+from .annotations import CUSTOM_ISSUE_LIMIT, ISSUES, SCALE, custom_issue, stroke_key, validate_annotation
 from .desktop_ui import button, label, layout
 from .model_ui import ModelTools
 from .replay_ui import Replay
@@ -174,6 +176,18 @@ class Review(QDialog):
         columns.addWidget(scroll)
         right = layout(pane, gap=8)
         self.primary = label(right, "", "accent")
+        self.primary.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+        manual = layout(horizontal=True, gap=6)
+        right.addLayout(manual)
+        label(manual, "手动输入", "accent")
+        self.custom = QLineEdit()
+        self.custom.setAccessibleName("手动输入问题类型")
+        self.custom.setPlaceholderText("例如：接缝鼓包（仅本机）")
+        self.custom.setToolTip(f"最多 {CUSTOM_ISSUE_LIMIT} 字。可与预设类型多选，清空即可取消。贡献时仅记为「其他」。")
+        self.custom.setMaxLength(CUSTOM_ISSUE_LIMIT)
+        self.custom.setClearButtonEnabled(True)
+        self.custom.setText(row.get("custom_issue") or "")
+        manual.addWidget(self.custom, 1)
         grid = QGridLayout()
         grid.setSpacing(6)
         right.addLayout(grid)
@@ -185,6 +199,7 @@ class Review(QDialog):
             b.setStyleSheet("padding:7px 5px;")
             grid.addWidget(b, i // 2, i % 2)
             self.options[key] = b
+        self.custom.textChanged.connect(self.custom_changed)
         self.update_primary()
         line = layout(horizontal=True)
         right.addLayout(line)
@@ -202,7 +217,7 @@ class Review(QDialog):
         self.onset_label = label(right, "", "muted", True)
         self.describe_onset()
         right.addStretch()
-        self.share = QCheckBox("贡献时附上问题与层号，三维模型和笔迹仅存本机")
+        self.share = QCheckBox("贡献时附上问题与层号，手动输入的原文、三维模型和笔迹仅存本机")
         self.share.setChecked(row.get("share_annotation", False))
         main.addWidget(self.share)
         footer = layout(horizontal=True)
@@ -307,6 +322,21 @@ class Review(QDialog):
             else "详细标注仅存本地。贡献时只附炸单主因，不含原图和录像。"
         )
 
+    def keyPressEvent(self, event):
+        # QDialog would otherwise toggle the first outcome button on Return.
+        if self.custom.hasFocus() and event.key() in (Qt.Key_Return, Qt.Key_Enter):
+            event.accept()
+            return
+        super().keyPressEvent(event)
+
+    def custom_changed(self, text):
+        if text.strip():
+            if "other" not in self.issues:
+                self.issues.append("other")
+        elif "other" in self.issues and not self.options["other"].isChecked():
+            self.issues.remove("other")
+        self.update_primary()
+
     def toggle(self, key):
         if key in self.issues:
             self.issues.remove(key)
@@ -315,11 +345,19 @@ class Review(QDialog):
         self.update_primary()
 
     def update_primary(self):
-        self.primary.setText(
-            f"主要问题  ·  {ISSUES[self.issues[0]]}     已选 {len(self.issues)} 项"
-            if self.issues
-            else "选择问题类型"
-        )
+        text = self.custom.text().strip()
+        other = self.options["other"]
+        other.setEnabled(not text)
+        other.setChecked("other" in self.issues and not text)
+        if not self.issues:
+            self.primary.setText("选择问题类型")
+            self.primary.setToolTip("")
+            return
+        key = self.issues[0]
+        name = text if key == "other" and text else ISSUES[key]
+        short = name if len(name) <= 10 else name[:9] + "…"
+        self.primary.setText(f"主要问题  ·  {short}     已选 {len(self.issues)} 项")
+        self.primary.setToolTip(name)
 
     def select(self, pct):
         if not isinstance(pct, tuple):
@@ -335,6 +373,14 @@ class Review(QDialog):
 
     def save(self):
         failure = self.outcome.checkedId() == 1
+        text = self.custom.text()
+        if text:
+            try:
+                text = custom_issue(text)
+            except ValueError as exc:
+                self.hint.setText(str(exc))
+                self.custom.setFocus()
+                return
         note = {
             "issues": self.issues,
             "layer": self.layer.value() or None,
@@ -356,6 +402,7 @@ class Review(QDialog):
             return
         self.values = {
             "label": "visible_failure" if failure else "visibly_complete",
+            "custom_issue": text or None,
             "annotation": note,
             "share_annotation": self.share.isChecked(),
             "onset_frame": self.onset,

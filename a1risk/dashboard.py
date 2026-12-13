@@ -14,7 +14,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 from . import desktop, privacy, recording
-from .annotations import FRAME_PCT, validate_annotation, validate_model
+from .annotations import FRAME_PCT, custom_issue, validate_annotation, validate_model
 from .baseline import evaluate, reference_groups
 from .contributions import (
     FINISHED,
@@ -79,6 +79,7 @@ def public_row(row):
         "origin": row["origin"],
         "reason": reason if reason in REASONS else None,
         "annotation": evidence.get("annotation") if current else None,
+        "custom_issue": evidence.get("custom_issue") if current else None,
         "onset_frame": evidence.get("onset_frame") if current else None,
         "model_strokes": len((evidence.get("model_marks") or {}).get("strokes", [])) if current else 0,
         "share_annotation": bool(current and evidence.get("share_annotation")),
@@ -287,6 +288,10 @@ def api(store, action, data, *, desktop_preview=False):
                 ):
                     raise ValueError("判定结果或原因无效")
                 evidence = {"reason": reason}
+                if data.get("custom_issue") is not None:
+                    if data.get("annotation") is None:
+                        raise ValueError("手动输入的问题类型需要随标注保存")
+                    evidence["custom_issue"] = custom_issue(data["custom_issue"])
                 if not row["video"] and label != "unknown":
                     if data.get("confirmed_without_video") is not True:
                         raise ValueError("此单没有录像，请亲自核对并确认反馈准确")
@@ -308,6 +313,8 @@ def api(store, action, data, *, desktop_preview=False):
                         evidence["onset_frame"] = onset
                         if frames[onset].get("basis") == "gcode":
                             evidence["onset_basis"] = "gcode"
+                    if "custom_issue" in evidence and "other" not in note["issues"]:
+                        raise ValueError("手动输入的问题类型应归入其他")
                     evidence["annotation"] = note
                     if data.get("model_marks") is not None:
                         marks = validate_model(data["model_marks"])
@@ -351,6 +358,7 @@ class Dashboard(BaseHTTPRequestHandler):
             "/app.js": ("app.js", "text/javascript"),
             "/app.js?v=0.6.0": ("app.js", "text/javascript"),
             "/app.js?v=0.8.3": ("app.js", "text/javascript"),
+            "/app.js?v=0.8.7": ("app.js", "text/javascript"),
             "/app.css": ("app.css", "text/css"),
         }
         if self.path not in assets or self.headers.get("Host") != self.server.hostport:

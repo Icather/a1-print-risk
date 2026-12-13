@@ -58,7 +58,17 @@ def rename_profile(root, value):
 
 def state(root):
     path = root / "连续采集.json"
-    return json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
+    # Windows may briefly deny a reader while the recorder replaces this file.
+    # A persistent access error must not look like an unpaired or idle device.
+    for attempt in range(7):
+        try:
+            return json.loads(path.read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            return {}
+        except PermissionError:
+            if attempt == 6:
+                raise
+            time.sleep(0.01 * 2**attempt)
 
 
 def address(host):

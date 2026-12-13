@@ -14,6 +14,22 @@ MEDIA = all(importlib.util.find_spec(s) for s in ("PIL", "av"))
 
 
 class ClockTests(unittest.TestCase):
+    def test_state_reader_retries_transient_windows_sharing_conflict(self):
+        from pathlib import Path
+        from a1risk import desktop
+
+        with (patch("a1risk.desktop.time.sleep") as delay,
+              patch.object(Path, "read_text", side_effect=[
+                  PermissionError(13, "busy"), PermissionError(13, "busy"),
+                  '{"stage":"printing","run":5}',
+              ])):
+            self.assertEqual(desktop.state(Path(".")), {"stage": "printing", "run": 5})
+            self.assertEqual(delay.call_count, 2)
+        with (patch("a1risk.desktop.time.sleep"),
+              patch.object(Path, "read_text", side_effect=PermissionError(13, "denied")),
+              self.assertRaises(PermissionError)):
+            desktop.state(Path("."))
+
     def test_quiet_layer_refresh_requires_a_real_reply(self):
         reports = rec.Reports()
         calls = []

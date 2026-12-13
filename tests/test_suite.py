@@ -63,11 +63,52 @@ class SuiteTests(unittest.TestCase):
                 "label": label,
                 "confirmed_without_video": True,
                 "reason": None,
+                "custom_issue": None,
                 "share_annotation": shared,
                 "annotation": self.note if annotation is None else annotation,
             },
         )
         return public_row(local_rows(self.db)[0])
+
+    def test_custom_issue_is_local_even_with_detailed_sharing(self):
+        row = public_row(local_rows(self.db)[0])
+        text = "接缝鼓包 <本地测试>"
+        for shared in (False, True):
+            for issues in (["other"], ["warp", "other"]):
+                api(self.db, "review", {
+                    "id": row["id"], "version": row["version"], "label": "visible_failure",
+                    "annotation": {**self.note, "issues": issues},
+                    "custom_issue": f"  {text}  ", "share_annotation": shared,
+                    "confirmed_without_video": True,
+                })
+                row = public_row(local_rows(self.db)[0])
+                self.assertEqual(row["custom_issue"], text)
+                self.assertEqual(row["reason"], issues[0])
+                bundle = prepare(self.db)
+                self.assertNotIn(text, json.dumps(bundle, ensure_ascii=False))
+                self.assertNotIn("custom_issue", json.dumps(bundle))
+                data = bundle["records"][0]["data"]
+                self.assertEqual(data["reason"], issues[0])
+                self.assertEqual("annotation" in data, shared)
+                if shared:
+                    self.assertEqual(data["annotation"]["issues"], issues)
+                receive(self.receiver, bundle, trusted_file=True)
+        plain = self.review()
+        self.assertIsNone(plain["custom_issue"])
+
+    def test_custom_issue_must_be_a_valid_local_description(self):
+        row = public_row(local_rows(self.db)[0])
+        note = {**self.note, "issues": ["other"]}
+        for text, annotation in [
+            (" ", note), ("字" * 81, note), ("a\nb", note), (11, note),
+            ("接缝", self.note), ("接缝", None),
+        ]:
+            with self.assertRaises(ValueError):
+                api(self.db, "review", {
+                    "id": row["id"], "version": row["version"], "label": "visible_failure",
+                    "annotation": annotation, "custom_issue": text, "confirmed_without_video": True,
+                })
+        self.assertEqual(public_row(local_rows(self.db)[0])["version"], row["version"])
 
     def test_region_privacy_correction_revoke_and_old_format(self):
         row = self.review()

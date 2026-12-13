@@ -85,7 +85,7 @@ function render() {
   $("current").textContent=r.label?(r.origin==="human"?"人工 · ":"视觉 · ")+labels[r.label]+(r.reason?" · "+reasons[r.reason]:""):r.status;
   if(r.annotation){
     const a=r.annotation;
-    $("current").textContent=[r.label==="visible_failure"?"炸单":"成品有瑕疵",...a.issues.map(k=>reasons[k]),
+    $("current").textContent=[r.label==="visible_failure"?"炸单":"成品有瑕疵",...a.issues.map(k=>k==="other"&&r.custom_issue?r.custom_issue:reasons[k]),
       a.layer?"第 "+a.layer+" 层":"",a.regions.length?"有区域标注，桌面版可查看":""
     ].filter(Boolean).join(" · ");
   }
@@ -252,6 +252,25 @@ for(const b of document.querySelectorAll("[data-label]"))click(b,async()=>{
   await review(b.dataset.label);
 });
 for(const [key,name] of Object.entries(reasons))button($("reasons"),name,()=>review("visible_failure",key));
+button($("reasons"),"手动输入",()=>{
+  const item=selected;
+  const body=modal("手动输入问题类型");
+  const input=field("问题类型（最多 80 字）",item.custom_issue||"");
+  input.maxLength=80;
+  input.placeholder="例如：接缝鼓包";
+  tag(body,"p","保存为炸单主因，保留其余标注。手动输入的原文仅存本机，贡献时归入「其他」。");
+  action("保存标注",async()=>{
+    const text=input.value.trim();
+    if(!text){input.focus();throw Error("请填写问题类型");}
+    if(!item.video&&!confirm("此单没有录像。请核对本盘实物和结果，确认反馈准确后再保存。"))return;
+    const note=item.annotation||{issues:[],layer:null,regions:[]};
+    await api("review",{id:item.id,version:item.version,label:"visible_failure",custom_issue:text,
+      annotation:{...note,issues:["other",...note.issues.filter(k=>k!=="other")]},
+      share_annotation:item.share_annotation,onset_frame:item.onset_frame,confirmed_without_video:!item.video});
+    $("dialog").close();await refresh();message("已保存标注，手动输入的原文仅存本机");
+  });
+  input.focus();
+});
 click($("import"),()=>$("file").click());
 $("file").onchange=async()=>{
   const file=$("file").files[0]; $("file").value="";

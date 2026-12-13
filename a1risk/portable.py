@@ -723,7 +723,8 @@ class Window(QMainWindow):
                 if issues:
                     verdict += (
                         "  ·  "
-                        + ISSUES[issues[0]]
+                        + (r.get("custom_issue") if issues[0] == "other" and r.get("custom_issue")
+                           else ISSUES[issues[0]])
                         + (f" 等 {len(issues)} 项" if len(issues) > 1 else "")
                     )
                 if note["layer"]:

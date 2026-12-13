@@ -22,11 +22,22 @@ ISSUES = {
     "other": "其他或不确定",
 }
 FRAME_PCT = (12, 35, 60, 82, 95)
+CUSTOM_ISSUE_LIMIT = 80
 MAX_STROKES = 64
 MAX_POINTS = 2048
 MAX_MARKS = 128
 MAX_DABS = 8192
 SCALE = 10000
+
+
+def custom_issue(value):
+    """Free text belongs to local evidence, never to the public issue vocabulary."""
+    if not isinstance(value, str):
+        raise ValueError("请填写问题类型")
+    text = value.strip()
+    if not text or len(text) > CUSTOM_ISSUE_LIMIT or not text.isprintable():
+        raise ValueError(f"手动输入的问题类型限 1 至 {CUSTOM_ISSUE_LIMIT} 个可显示字符")
+    return text
 
 
 def validate_model(value):
