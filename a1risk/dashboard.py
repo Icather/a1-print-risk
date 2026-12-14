@@ -161,6 +161,8 @@ def capture_status(root, live, rec, *, pixels=False):
     status = rec.get("camera_status") or ""
     if finalizing:
         status = "正在归档录像"
+    elif live.get("report", {}).get("gcode_state") == "PAUSE":
+        status = "打印已暂停 · 恢复后自动续录"
     elif status == "等待本盘新鲜层号":
         status = "等待层号更新" if count else "等待首个有效层号"
     elif status in ("", "直连抽帧中", "等待打印"):
@@ -317,8 +319,8 @@ def api(store, action, data, *, desktop_preview=False):
                                 or not note["layer"] or frames[onset]["layer"] != note["layer"]):
                             raise ValueError("首次出现画面与层号不一致，请重新定位。")
                         evidence["onset_frame"] = onset
-                        if frames[onset].get("basis") == "gcode":
-                            evidence["onset_basis"] = "gcode"
+                        if frames[onset].get("basis") in ("gcode", "ipcam"):
+                            evidence["onset_basis"] = frames[onset]["basis"]
                     if "custom_issue" in evidence and "other" not in note["issues"]:
                         raise ValueError("手动输入的问题类型应归入其他")
                     evidence["annotation"] = note

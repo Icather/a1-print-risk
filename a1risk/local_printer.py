@@ -16,7 +16,7 @@ class PrinterSocket(ssl.SSLSocket):
         names = [value for group in self.getpeercert()["subject"] for field, value in group if field == "commonName"]
         if self.context.serial not in names:
             self.close()
-            raise ssl.SSLError("打印机证书与已配对设备不一致")
+            raise ssl.SSLCertVerificationError("打印机证书与已配对设备不一致")
 
 
 class PrinterTLS(ssl.SSLContext):

@@ -4,6 +4,7 @@ import hashlib
 import json
 import re
 import zipfile
+from datetime import datetime
 from functools import lru_cache
 from pathlib import PurePosixPath
 
@@ -87,11 +88,53 @@ def _index(package, plate, toolpath, total, video, fingerprint):
         return trigger_layers(data, total, count, toolpath)
 
 
+def sd_appendix(store, row, ref):
+    """Read a local, content-addressed recovery index. Never modify measured telemetry."""
+    key = ref.removeprefix("ipcam-append-v1:")
+    try:
+        if not re.fullmatch("[a-f0-9]{64}", key):
+            return []
+        path = store.object_path(key)
+        if path.stat().st_size > 16 * 1024 * 1024:
+            return []
+        data = path.read_bytes()
+        if hashlib.sha256(data).hexdigest() != key:
+            return []
+        meta = json.loads(data)
+        if any(meta[k] != row[k] for k in ("source", "run", "video")):
+            return []
+        original = timeline(store, {"source": row["source"], "run": row["run"], "video": meta["original"]})
+        if not original or len(original) != meta["original_count"]:
+            return []
+        last = datetime.fromisoformat(original[-1]["time"])
+        high = number(original[-1]["layer"]) or 0
+        for item in meta["frames"]:
+            stamp = datetime.fromisoformat(item["time"])
+            layer = item["layer"]
+            if (item["basis"] != "ipcam" or stamp < last
+                    or (layer is not None and (not number(layer) or layer < high))):
+                return []
+            if item.get("until") and datetime.fromisoformat(item["until"]) < stamp:
+                return []
+            last, high = stamp, layer or high
+        return original + meta["frames"]
+    except (KeyError, IndexError, OSError, ValueError, TypeError):
+        return []
+
+
 def playback_map(store, row):
     """The original telemetry table always wins. Estimates never go into it."""
     actual = timeline(store, row)
-    if actual or row["state"] != "completed" or not row["toolpath"] or not row["plate"]:
+    if actual or row["state"] != "completed":
         return actual, None
+    video_ref = store.db.execute(
+        "SELECT video_ref FROM runs WHERE source=? AND run=? AND video=?",
+        (row["source"], row["run"], row["video"]),
+    ).fetchone()
+    if video_ref and (video_ref[0] or "").startswith("ipcam-append-v1:"):
+        return sd_appendix(store, row, video_ref[0]), None
+    if not row["toolpath"] or not row["plate"]:
+        return [], None
     binding = store.db.execute(
         "SELECT r.video_ref, a.package FROM runs r JOIN archives a USING(source,archive) "
         "WHERE r.source=? AND r.run=? AND r.video=? AND a.parse_error IS NULL",

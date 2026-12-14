@@ -132,11 +132,22 @@ class Sampler:
     def write(self, data, digest, clock, item):
         layer = item["layer"]
         name = f"{self.count+1:05d}_层{layer if layer is not None else '未知'}.jpg"
-        with (self.folder / name).open("xb") as f:
-            f.write(data)
         item["frame"] = name
-        with (self.folder / "帧索引.jsonl").open("a", encoding="utf-8") as f:
-            print(json.dumps(item, ensure_ascii=False), file=f)
+        # One writer per library. Never leave a failed append blocking the next frame.
+        entry = (json.dumps(item, ensure_ascii=False) + "\n").encode("utf-8")
+        path = self.folder / name
+        with (self.folder / "帧索引.jsonl").open("ab", buffering=0) as index:
+            offset = index.tell()
+            frame = path.open("xb")
+            try:
+                with frame:
+                    frame.write(data)
+                if index.write(entry) != len(entry):
+                    raise OSError("帧索引写入不完整")
+            except OSError:
+                index.truncate(offset)
+                path.unlink(missing_ok=True)
+                raise
         self.count += 1
         self.layer, self.last_time, self.saved_digest = layer, clock, digest
 

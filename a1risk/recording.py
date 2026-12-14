@@ -5,6 +5,7 @@ import hashlib
 import json
 import queue
 import shutil
+import socket
 import ssl
 import threading
 import time
@@ -18,6 +19,8 @@ from . import layer_stats, privacy
 RATE = 10
 STALE = 15
 REFRESH_AFTER = 8
+STREAM_TIMEOUT = 30
+FROZEN_AFTER = 90
 ACTIVE = {"PREPARE", "SLICING", "RUNNING", "PAUSE"}
 
 
@@ -32,7 +35,7 @@ def changed_task(old, new):
 
     return (old.get("gcode_state") in ("RUNNING", "PAUSE")
             and new.get("gcode_state", old.get("gcode_state")) in ACTIVE
-            and (different("subtask_id") or different("gcode_file")
+            and (different("task_id") or different("subtask_id") or different("gcode_file")
                  or (number(old.get("layer_num")) and number(new.get("layer_num"))
                      and new["layer_num"] < old["layer_num"])))
 
@@ -44,6 +47,9 @@ class Reports(queue.Queue):
         super().__init__()
         self.lock = threading.Lock()
         self.epoch = self.consumed = 0
+        self.segment = 0
+        self.awaiting_state = False
+        self.state_time = None
         self.current = {}
         self.last = self.layer_time = self.transition = None
         self.refresh = None
@@ -54,20 +60,30 @@ class Reports(queue.Queue):
             now = time.monotonic()
             previous = self.current.get("gcode_state")
             if event.get("_metrics_reset"):
+                self.segment += 1
+                self.awaiting_state = True
                 self.current.pop("spd_mag", None)
                 self.current.pop("spd_lvl", None)
-                self.current.pop("layer_num", None)
+                # Keep the old layer only for detecting a new job. It cannot stamp a frame.
                 self.last = self.layer_time = self.transition = None
                 super().put((self.epoch, event))
                 return
             status = event.get("gcode_state", previous)
+            if "gcode_state" in event:
+                self.state_time = now
+                self.awaiting_state = False
             if ("connection" in event or (previous in ACTIVE) != (status in ACTIVE)
                     or changed_task(self.current, event)):
                 self.epoch += 1
                 self.current = {"gcode_state": status} if "connection" not in event else {}
                 self.layer_time = self.transition = None
+            elif previous != status and status in ACTIVE:
+                # A pause is a break in the stream, not an end of the job.
+                self.segment += 1
+                self.layer_time = self.transition = None
+                self.next_refresh = 0
             if "layer_num" in event:
-                if self.current.get("layer_num") != event["layer_num"]:
+                if self.transition is None or self.current.get("layer_num") != event["layer_num"]:
                     self.transition = now
                 self.layer_time = now
             layer_stats.merge_speed(self.current, event)
@@ -79,19 +95,23 @@ class Reports(queue.Queue):
         self.consumed, event = super().get(*args, **kwargs)
         return event
 
-    def snapshot(self, epoch):
+    def snapshot(self, epoch, segment=None):
         refresh = None
         sample = None
         with self.lock:
             clock = time.monotonic()
-            if epoch != self.epoch or self.last is None or self.current.get("gcode_state") != "RUNNING":
+            if epoch != self.epoch or (segment is not None and segment != self.segment):
                 return None
+            running = self.current.get("gcode_state") == "RUNNING" and not self.awaiting_state
+            stale_layer = self.layer_time is None or clock - self.layer_time >= REFRESH_AFTER
+            stale_state = self.state_time is None or clock - self.state_time >= 30
             # A long layer can produce only progress deltas. Never mark a request as a reply.
             if (self.refresh and clock >= self.next_refresh
-                    and (self.layer_time is None or clock - self.layer_time >= REFRESH_AFTER)):
+                    and (self.awaiting_state or (stale_layer if running else stale_state))):
                 self.next_refresh = clock + REFRESH_AFTER
                 refresh = self.refresh
-            if clock - self.last <= STALE and number(self.current.get("layer_num")):
+            if (running and self.last is not None and clock - self.last <= STALE
+                    and self.layer_time is not None and number(self.current.get("layer_num"))):
                 timing = {"time": datetime.now().astimezone().isoformat(timespec="milliseconds"),
                           "report_age_ms": round(1000 * (clock - self.last)),
                           "layer_age_ms": round(1000 * (clock - self.layer_time)),
@@ -224,6 +244,14 @@ def archive(store, state):
         digest = store.put(tmp, recording=True)
     privacy.guard(store.root)
     attach(store, state, digest, frames)
+    last = frames[-1]["layer"]
+    report = state.get("report", {})
+    end = number(report.get("layer_num"))
+    if report.get("gcode_state") == "FINISH":
+        end = number(report.get("total_layer_num")) or end
+    state["camera_last_layer"] = last
+    state["camera_status"] = (f"录像只到第 {last} 层 · 设备结束于第 {end} 层"
+                              if end and last < end else "已保存直连录像")
     for item in frames:
         (folder / item["frame"]).unlink(missing_ok=True)
     index.unlink()
@@ -261,6 +289,41 @@ class Camera:
         self.job = None
         self.thread = None
         self.count = 0
+        self.stream_lock = threading.Lock()
+        self.stream = None
+        self.last_received = None
+        self.last_issue = None
+        self.restarts = 0
+        self.last_layer = None
+
+    def interrupt(self, message):
+        self.status = message
+        self.last_issue = {"time": datetime.now().astimezone().isoformat(timespec="seconds"),
+                           "status": message, "frames": self.count}
+
+    def update(self, state):
+        state.update(camera_status=self.status, camera_frames=self.count)
+        if self.last_issue:
+            state["camera_last_issue"] = self.last_issue
+        if self.restarts:
+            state["camera_restarts"] = self.restarts
+        if self.last_layer:
+            state["camera_last_layer"] = self.last_layer
+
+    def disconnect(self, *, force=False):
+        """Wake a blocked TLS read on pause, loss of telemetry, shutdown or a hung stream."""
+        with self.stream_lock:
+            if not self.stream:
+                return
+            sock, segment = self.stream
+            if (not force and segment == self.reports.segment
+                    and time.monotonic() - self.last_received < STREAM_TIMEOUT):
+                return
+            self.stream = None
+        try:
+            sock.shutdown(socket.SHUT_RDWR)
+        except (OSError, ValueError):
+            pass
 
     def allowed(self):
         return not (self.stop.is_set() or privacy.paused(self.root)
@@ -269,79 +332,130 @@ class Camera:
 
     def start(self, state):
         if not self.allowed() or state.get("video"):
+            self.disconnect(force=True)
             return
         identity = state["source"], state["run"]
-        if self.job == identity:
+        if self.job is not None and self.job != identity:
             return
-        self.job = identity
+        if self.thread and self.thread.is_alive():
+            self.disconnect()
+            return
         epoch = self.reports.consumed
+        if epoch != self.reports.epoch:
+            return
+        if self.job is None:
+            self.job = identity
+            self.restarts = state.get("camera_restarts", 0)
+        else:
+            self.restarts += 1
         self.thread = threading.Thread(target=self.worker, args=(staging(self.root, state), epoch),
                                        daemon=True, name="A1 camera")
         self.thread.start()
 
     def worker(self, folder, epoch):
-        try:
-            self.record(folder, epoch)
-        except Exception as exc:
-            # Never put credentials, paths or raw socket errors in the display.
-            self.status = "相机不可用 · " + type(exc).__name__
+        # Retry even if preparing the local index or decoding a JPEG failed outside the stream.
+        while self.allowed() and epoch == self.reports.epoch:
+            try:
+                self.record(folder, epoch)
+                break
+            except Exception as exc:
+                self.interrupt(f"跟拍异常 · {type(exc).__name__} · 等待重试")
+                self.stop.wait(10)
+                self.restarts += 1
 
     def record(self, folder, epoch):
         from .passive import pictures
 
         sampler = resume(folder)
         self.count = sampler.count
+        self.last_layer = sampler.layer
         stamp = None
+
+        def bind(sock):
+            with self.stream_lock:
+                if not self.allowed() or epoch != self.reports.epoch or segment != self.reports.segment:
+                    return False
+                self.stream = sock, segment
+                self.last_received = time.monotonic()
+                return True
 
         def received():
             nonlocal stamp
-            stamp = self.reports.snapshot(epoch) if self.allowed() else None
+            self.last_received = time.monotonic()
+            stamp = self.reports.snapshot(epoch, segment) if self.allowed() else None
 
         first = True
         backoff = 1
         while self.allowed() and epoch == self.reports.epoch:
-            if not self.reports.snapshot(epoch):
-                self.status = "等待本盘新鲜层号"
+            segment = self.reports.segment
+            if not self.reports.snapshot(epoch, segment):
+                if self.reports.awaiting_state:
+                    self.status = "状态连接中断 · 等待重连"
+                elif self.reports.current.get("gcode_state") == "PAUSE":
+                    self.status = "打印已暂停 · 恢复后自动续录"
+                else:
+                    self.status = "等待本盘新鲜层号"
                 self.stop.wait(.25)
                 continue
             self.status = "正在连接相机"
-            stream = pictures(*self.connection, received=received)
+            stamp = None
+            stream = pictures(*self.connection, received=received, on_stream=bind)
+            opened = time.monotonic()
+            retry = None
             try:
                 for data, size in stream:
-                    if not self.allowed() or stamp is None or epoch != self.reports.epoch:
+                    if (not self.allowed() or stamp is None or epoch != self.reports.epoch
+                            or segment != self.reports.segment):
                         break
                     clock, report, timing = stamp
                     layer = report["layer_num"]
                     if sampler.layer and layer < sampler.layer:
-                        self.status = "层号回退，已停止跟拍"
-                        return
+                        retry = "层号回退，等待核对本盘层号"
+                        break
                     if first and sampler.count:
                         timing["gap"] = True
                     # The same lock seals the index at job end, including an in-flight JPEG.
                     with self.writer:
                         if not self.allowed() or epoch != self.reports.epoch:
                             return
+                        if segment != self.reports.segment:
+                            break
                         if shutil.disk_usage(self.root).free < 1024**3:
-                            self.status = "剩余空间不足，已停止跟拍"
-                            return
+                            retry = "剩余空间不足，等待恢复"
+                            backoff = 30
+                            break
                         if sampler.accept(data, size, report, clock, timing=timing):
                             first = False
                             self.count = sampler.count
+                            self.last_layer = sampler.layer
+                            backoff = 1
+                        elif clock - max(opened, sampler.last_time or opened) >= FROZEN_AFTER:
+                            retry = "画面长时间未更新，等待重连"
+                            break
                     self.status = "直连抽帧中"
-                    backoff = 1
-            except ssl.SSLError:
-                self.status = "相机安全连接失败"
+                else:
+                    retry = "相机流已关闭，等待重连"
+            except ssl.SSLCertVerificationError:
+                retry = "相机证书验证失败，等待重新验证"
+                backoff = 30
+            except (OSError, EOFError, ValueError) as exc:
+                retry = f"相机流中断 · {type(exc).__name__} · 等待重连"
+            finally:
+                with self.stream_lock:
+                    self.stream = None
+                stream.close()
+            if not self.allowed() or epoch != self.reports.epoch:
                 return
-            except (OSError, EOFError, ValueError):
-                self.status = "相机流中断，等待重连"
+            if retry and segment == self.reports.segment:
+                self.interrupt(retry)
                 self.stop.wait(backoff)
                 backoff = min(backoff * 2, 30)
-            finally:
-                stream.close()
+            self.restarts += 1
             first = True
 
     def close(self):
         self.stop.set()
+        self.disconnect(force=True)
         with self.writer:
             pass
 
@@ -349,10 +463,9 @@ class Camera:
         self.close()
         if not self.job or (state["source"], state["run"]) != self.job:
             return
+        self.update(state)
         try:
-            if archive(store, state):
-                state["camera_status"] = "已保存直连录像"
-            else:
+            if not archive(store, state):
                 state["camera_status"] = self.status
         except Exception as exc:
             state["camera_status"] = "直连录像未归档 · " + type(exc).__name__

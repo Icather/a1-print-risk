@@ -25,7 +25,8 @@ def clip_for_row(store, params):
     frames, bound = playback_map(store, row)
     # The path stays inside the desktop process, never the HTTP API.
     result = {} if frames else api(store, "frames", params)
-    return {**result, "clip": {"path": str(path), "frames": frames, "bound": bound}}
+    return {**result, "clip": {"path": str(path), "frames": frames, "bound": bound,
+                               "completed": row["state"] == "completed"}}
 
 
 def display_time(seconds):
@@ -274,6 +275,7 @@ class Replay(QWidget):
         decoder = Decoder(clip)
         self.decoder, self.clip = decoder, clip
         self.gaps = {}
+        self.coverage = ""
         last = None
         total = 0
         for i, frame in enumerate(decoder.frames):
@@ -287,6 +289,12 @@ class Replay(QWidget):
                     self.gaps[i] = (last + 1, layer - 1)
                 last = layer
             self.ordinals.append(len(self.by_layer.get(layer, ())))
+        if decoder.frames and decoder.frames[-1].get("basis") == "ipcam":
+            direct = next((r for r in reversed(decoder.frames) if r.get("basis") != "ipcam"), None)
+            if direct and direct.get("layer"):
+                self.coverage = f"直连只到第 {direct['layer']} 层，后有 SD 补录"
+        elif clip.get("completed") and last and total > last and not decoder.inferred:
+            self.coverage = f"末段缺帧 · 录像只到第 {last}/{total} 层"
         self.local_bar.setVisible(bool(self.first))
         self.target.setRange(1, total or 50000)
         self.target.setVisible(bool(self.first))
@@ -479,6 +487,16 @@ class Replay(QWidget):
             if self.layer:
                 self.target.setValue(self.layer)
             name = f"第 {self.layer} 层" if self.layer else "层号未知"
+            if frame.get("basis") == "ipcam":
+                span = frame["time"][11:19]
+                if frame.get("until"):
+                    span += "–" + frame["until"][11:19]
+                estimate = f"约第 {self.layer} 层" if self.layer else "层号未知"
+                self.info.setText(f"SD 补录 · {estimate} · {span} · 第 {index+1} 帧")
+                self.hint.setText("按监控片段和本机层号记录估计，画面不连续，填报前请核对。"
+                                  if self.layer else "此段无法确认具体层号，画面仅供参考。")
+                self.shown.emit(pix, index)
+                return
             if self.decoder.inferred:
                 phase = "收尾" if frame.get("tail") else "层内拍摄"
                 self.info.setText(f"刀路推算 · {name} · {phase} · 第 {index+1} 帧")
@@ -514,8 +532,10 @@ class Replay(QWidget):
                     interval = (stamp - prior).total_seconds()
                     if interval > 0:
                         text = f"跟拍恢复 · 距上一帧 {interval:.1f} 秒，期间可能缺帧"
-            elif self.gaps:
+            elif self.gaps and not self.coverage:
                 text += " · 本盘有缺层"
+            if self.coverage:
+                text += " · " + self.coverage
             self.hint.setText(text)
         else:
             self.info.setText("普通录像 · 层号未知")

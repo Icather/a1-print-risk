@@ -249,6 +249,9 @@ class Review(QDialog):
 
     def describe_onset(self):
         if self.onset is not None and 0 <= self.onset < len(self.mapped):
+            if self.mapped[self.onset].get("basis") == "ipcam":
+                self.onset_label.setText(f"第 {self.onset + 1} 帧 · SD 补录，层号为估计值，请核对。")
+                return
             if self.mapped[self.onset].get("basis") == "gcode":
                 self.onset_label.setText(f"已定位第 {self.onset + 1} 帧 · 刀路推算。手改层号将解除关联。")
                 return

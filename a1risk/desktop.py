@@ -14,9 +14,10 @@ import threading
 import time
 import unicodedata
 from contextlib import contextmanager
+from datetime import datetime
 from pathlib import Path
 
-from . import bambu_cloud, layer_stats, privacy, updates
+from . import bambu_cloud, layer_stats, privacy, recording, updates
 from .local_printer import credentials, telemetry
 from .pair import target
 from .store import open_store
@@ -175,6 +176,22 @@ def print_progress(live):
     return f"{progress} · 剩余约 {duration}"
 
 
+def camera_warning(root, live):
+    if (live.get("stage") != "printing" or not live.get("video_enabled", True)
+            or live.get("report", {}).get("gcode_state") != "RUNNING"
+            or not live.get("source") or not live.get("run")
+            or (root / "停止本盘跟拍").exists() or privacy.paused(root)):
+        return ""
+    status = live.get("camera_status") or ""
+    if any(key in status for key in ("中断", "失败", "异常", "不足", "回退", "等待重连", "已停止")):
+        return status
+    if live.get("camera_frames"):
+        frame = recording.latest_preview(root, live)
+        if frame and time.time() - datetime.fromisoformat(frame["time"]).timestamp() > 120:
+            return "录像超过 2 分钟未更新"
+    return ""
+
+
 def discover(root, *, fleet=False, live=None):
     import psutil
 
@@ -256,7 +273,7 @@ def discover(root, *, fleet=False, live=None):
         "cloud": cloud,
         "paused": privacy.paused(root),
         "video_enabled": live.get("video_enabled", True) and not cloud,
-        "camera_status": live.get("camera_status"),
+        "camera_status": camera_warning(root, live) or live.get("camera_status"),
         "camera_frames": live.get("camera_frames", 0),
         "watch": live.get("studio_watch", not profile_host(root)),
         "stage": live.get("stage"),
@@ -266,8 +283,11 @@ def discover(root, *, fleet=False, live=None):
     }
     if fleet:
         result["fleet"] = []
+        result["camera_warnings"] = {}
         for path in profiles(root):
             data = state(path)
+            if path in workers and (notice := camera_warning(path, data)):
+                result["camera_warnings"][path] = notice
             name = (
                 data.get("cloud_label")
                 if (path / bambu_cloud.SESSION).exists()

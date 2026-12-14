@@ -256,6 +256,8 @@ def monitor(args):
                     raise SubscriptionRejected("状态订阅失败，检查访问码和打印机的局域网权限")
                 if event.get("_metrics_reset"):
                     s.pop("layer_status", None)
+                    if camera:
+                        camera.disconnect()
                     continue
                 prior = dict(s["report"])
                 s["report"].update(event)
@@ -298,8 +300,8 @@ def monitor(args):
                 if direct and not calibrating and s["stage"]=="printing" and machine in ACTIVE and q.consumed:
                     if camera is None:
                         camera = recording.Camera(store.root,q,args.host,ctx,code)
-                        camera.start(s)
-                    s.update(camera_status=camera.status,camera_frames=camera.count)
+                    camera.start(s)
+                    camera.update(s)
                 if s["stage"] == "printing" and (machine in TERMINAL or (args.live and machine=="IDLE")):
                     if s.get("confirmed_file") and not s["report"].get("gcode_file"):
                         s["report"]["gcode_file"] = s["confirmed_file"]

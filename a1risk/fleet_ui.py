@@ -69,6 +69,9 @@ def manage(window):
                     "collecting": "归档中",
                     "pairing": "正在连接",
                 }.get(stage, "采集中")
+                notice = rows.get("camera_warnings", {}).get(p)
+                if notice:
+                    status += " · " + notice
                 if error:
                     status += " · 请查看设备提示"
             listing.addItem(
