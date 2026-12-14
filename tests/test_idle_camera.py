@@ -197,11 +197,12 @@ class StreamTests(unittest.TestCase):
             finally:
                 dlg.reject()
 
-        rows = [(self.root, self.live["host"], True, "ready", 0, False),
-                (other, "192.168.5.11", True, "printing", 30, False)]
+        rows = [(self.root, self.live["host"], True, "ready", 0, False, ""),
+                (other, "192.168.5.11", True, "printing", 30, False, "30% · 剩余约 17 分钟")]
         with patch.object(desktop, "discover", return_value={"fleet": rows}):
             QTimer.singleShot(0, choose)
             manage(window)
         self.assertIn("第二台", observed[0])
+        self.assertIn("打印中 30% · 剩余约 17 分钟", observed[0])
         self.assertEqual(desktop.profile_alias(other), "第二台")
         self.assertFalse(desktop.profile_alias(self.root))

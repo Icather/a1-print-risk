@@ -626,7 +626,7 @@ class Window(QMainWindow):
         if running and rec.get("stage") == "printing" and not self.busy:
             parts = []
             if rec.get("layer") and rec.get("speed_pct"):
-                parts.append(f"最近上报 第 {rec['layer']} 层 · {rec['speed_pct']}%")
+                parts.append(f"最近上报 第 {rec['layer']} 层 · 速度倍率 {rec['speed_pct']}%")
             if rec.get("camera_status"):
                 parts.append(f"{rec['camera_status']}  ·  已保留 {rec['camera_frames']} 帧")
             if parts:
@@ -736,6 +736,7 @@ class Window(QMainWindow):
         self.title.setText(description(r) if r else "此筛选下暂无记录")
         self.subtitle.setText(
             f"{local_time(r['day'])}  ·  盘号 {r['plate'] or '待确认'}  ·  {STATES.get(r['state'], r['state'])}"
+            + ("  " + r["print_progress"] if r.get("print_progress") else "")
             if r
             else ""
         )
@@ -967,13 +968,23 @@ class Window(QMainWindow):
             return
         dlg = Form(self, "设备采集" if rec["running"] else "连接局域网 A1")
         if rec["running"]:
-            stage = {
-                "printing": f"打印进度 {rec['progress'] or 0}%",
-                "ready": "等待下一单",
-                "collecting": "正在归档录像",
-                "pairing": "正在连接",
-            }.get(rec["stage"], "正在采集")
-            dlg.note(f"{rec['host']}    ·    {stage}")
+            status = dlg.note("")
+
+            def refresh_status():
+                live = desktop.state(self.root)
+                stage = {
+                    "printing": f"打印进度 {desktop.print_progress(live)}",
+                    "ready": "等待下一单",
+                    "collecting": "正在归档录像",
+                    "pairing": "正在连接",
+                }.get(live.get("stage"), "正在采集")
+                status.setText(f"{rec['host']}    ·    {stage}")
+
+            refresh_status()
+            timer = QTimer(dlg)
+            timer.timeout.connect(refresh_status)
+            timer.start(4000)
+            dlg.finished.connect(timer.stop)
             dlg.note(
                 "关闭本机记录不会中止打印，不会删除历史。正在归档的附件可能不完整。"
             )

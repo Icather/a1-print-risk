@@ -24,12 +24,33 @@ class FleetTests(unittest.TestCase):
                     "host": "192.168.4.10",
                     "source": self.source,
                     "stage": "printing",
-                    "report": {"mc_percent": 25},
+                    "report": {"mc_percent": 25, "mc_remaining_time": 125},
                 }
             ),
             encoding="utf-8",
         )
         self.second = desktop.new_profile(self.root, "192.168.4.11")
+
+    def test_print_progress_uses_only_this_run(self):
+        report = {"mc_percent": 37}
+        live = {"stage": "printing", "report": report, "run": 2,
+                "layer_status": {"run": 1, "mc_remaining_time": 91}}
+        self.assertEqual(desktop.print_progress(live), "37% · 剩余时间待上报")
+        live["layer_status"]["run"] = 2
+        self.assertEqual(desktop.print_progress(live), "37% · 剩余约 1 小时 31 分钟")
+        for minutes, expected in [(120, "约 2 小时"), (8, "约 8 分钟"), (0, "不足 1 分钟")]:
+            report["mc_remaining_time"] = minutes
+            self.assertEqual(desktop.print_progress(live), f"37% · 剩余{expected}")
+        report["gcode_state"] = "PAUSE"
+        self.assertEqual(desktop.print_progress(live), "37% · 已暂停")
+        for stage in ("ready", "pairing", "collecting"):
+            live["stage"] = stage
+            self.assertEqual(desktop.print_progress(live), "")
+
+    def test_invalid_time_does_not_look_like_completion(self):
+        for value in (None, False, -1, "3", 1000001):
+            live = {"stage": "printing", "report": {"mc_percent": 0, "mc_remaining_time": value}}
+            self.assertEqual(desktop.print_progress(live), "0% · 剩余时间待上报")
 
     def test_management_does_not_cross_libraries(self):
         class Worker:
@@ -47,6 +68,8 @@ class FleetTests(unittest.TestCase):
             info = desktop.discover(self.second, fleet=True)
             self.assertEqual([r[2] for r in info["fleet"]], [True, True])
             self.assertEqual(info["fleet"][0][4], 25)
+            self.assertEqual(info["fleet"][0][6], "25% · 剩余约 2 小时 5 分钟")
+            self.assertEqual(info["fleet"][1][6], "")
             self.assertEqual(info["host"], "192.168.4.11")
             self.assertFalse(info["watch"])
         with patch("psutil.process_iter", return_value=[Worker(self.root)]):

@@ -27,7 +27,7 @@ def open_profile(path):
 def manage(window):
     root = window.root
     dlg = Form(window, "多机管理", cancel="关闭")
-    dlg.resize(735, 500)
+    dlg.resize(850, 500)
     dlg.note(
         "每台 A1 独立采集。重命名只改本机显示名称。空闲串流只在本机显示，开始打印时自动关闭。"
     )
@@ -58,14 +58,14 @@ def manage(window):
         listing.clear()
         paths.clear()
         running_by_path.clear()
-        for p, host, running, stage, progress, error in rows["fleet"]:
+        for p, host, running, stage, _, error, progress_text in rows["fleet"]:
             running_by_path[p] = running
             desc = desktop.profile_alias(p) or ("主库" if not paths else "A1")
             status = "未采集" if host else "未连接"
             if running:
                 status = {
                     "ready": "等待下一单",
-                    "printing": f"打印中 {progress or 0}%",
+                    "printing": f"打印中 {progress_text}",
                     "collecting": "归档中",
                     "pairing": "正在连接",
                 }.get(stage, "采集中")
@@ -75,6 +75,8 @@ def manage(window):
                 f"  {desc}    {host or '待配对'}     ·     {status}"
                 + ("    ·    当前窗口" if p == root else "")
             )
+            item = listing.item(listing.count() - 1)
+            item.setToolTip(item.text())
             paths.append(p)
         listing.setCurrentRow(paths.index(selected) if selected in paths else 0)
         listing.blockSignals(False)

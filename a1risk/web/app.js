@@ -80,7 +80,7 @@ function render() {
   if(!selected) return;
   const r=selected;
   $("title").textContent=printName(r);
-  $("sub").textContent=time(r.day)+" · 盘号 "+(r.plate??"待确认")+" · "+(stateNames[r.state]||r.state);
+  $("sub").textContent=time(r.day)+" · 盘号 "+(r.plate??"待确认")+" · "+(stateNames[r.state]||r.state)+(r.print_progress?"  "+r.print_progress:"");
   $("exclude").textContent=r.excluded?"恢复贡献":"排除此单";
   $("current").textContent=r.label?(r.origin==="human"?"人工 · ":"视觉 · ")+labels[r.label]+(r.reason?" · "+reasons[r.reason]:""):r.status;
   if(r.annotation){
@@ -143,7 +143,7 @@ function pair(){
   const rec=info.recorder;
   if(rec.running){
     tag(b,"p","采集器正在运行 · "+rec.host);
-    tag(b,"p",({printing:"正在打印 · "+rec.progress+"%",ready:"等待下一单",collecting:"等待录像写入",pairing:"正在连接设备"})[rec.stage]||rec.stage);
+    tag(b,"p",({printing:"正在打印 · "+rec.progress_text,ready:"等待下一单",collecting:"等待录像写入",pairing:"正在连接设备"})[rec.stage]||rec.stage);
     tag(b,"p","录像可选。没有录像时需本人确认反馈准确。关闭贡献页后，采集进程仍会运行。");
     action("停止设备采集",async()=>{
       if(!confirm("确定暂停本机记录？打印机将继续打印。"))return;

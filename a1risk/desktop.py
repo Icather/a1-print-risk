@@ -16,7 +16,7 @@ import unicodedata
 from contextlib import contextmanager
 from pathlib import Path
 
-from . import bambu_cloud, privacy, updates
+from . import bambu_cloud, layer_stats, privacy, updates
 from .local_printer import credentials, telemetry
 from .pair import target
 from .store import open_store
@@ -149,6 +149,32 @@ def check_identity(root, host, serial):
             raise ValueError("这台打印机已绑定其他样本库")
 
 
+def print_progress(live):
+    """Format one device snapshot. Cloud collectors keep minutes in layer_status."""
+    if live.get("stage") != "printing":
+        return ""
+    report = live.get("report", {})
+    values = layer_stats.fields(report)
+    sample = live.get("layer_status", {})
+    if live.get("run") is not None and sample.get("run") == live["run"]:
+        values = {**layer_stats.fields(sample), **values}
+    percent = values.get("mc_percent")
+    minutes = values.get("mc_remaining_time")
+    progress = f"{percent}%" if percent is not None else "进度待上报"
+    if report.get("gcode_state") == "PAUSE":
+        return f"{progress} · 已暂停"
+    if minutes is None:
+        return f"{progress} · 剩余时间待上报"
+    if minutes == 0:
+        return f"{progress} · 剩余不足 1 分钟"
+    hours, minutes = divmod(minutes, 60)
+    duration = " ".join(filter(None, (
+        f"{hours} 小时" if hours else "",
+        f"{minutes} 分钟" if minutes else "",
+    )))
+    return f"{progress} · 剩余约 {duration}"
+
+
 def discover(root, *, fleet=False, live=None):
     import psutil
 
@@ -236,6 +262,7 @@ def discover(root, *, fleet=False, live=None):
         "stage": live.get("stage"),
         "error": live.get("last_error"),
         "progress": live.get("report", {}).get("mc_percent"),
+        "progress_text": print_progress(live),
     }
     if fleet:
         result["fleet"] = []
@@ -254,6 +281,7 @@ def discover(root, *, fleet=False, live=None):
                     data.get("stage"),
                     data.get("report", {}).get("mc_percent"),
                     bool(data.get("last_error")),
+                    print_progress(data),
                 )
             )
     return result

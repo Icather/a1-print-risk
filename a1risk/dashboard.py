@@ -191,6 +191,8 @@ def api(store, action, data, *, desktop_preview=False):
                 if last and 0 <= time.time_ns() // 1000000 - last["received_ms"] < 45000:
                     info.update(layer=last["layer"], speed_pct=last["speed_pct"])
             active = next((r for r in records if r["id"] == rid(live)), None)
+            if active and info.get("running") and not info.get("paused") and info.get("progress_text"):
+                active["print_progress"] = info["progress_text"]
             if active and not active["video"]:
                 active["capture"] = capture_status(store.root, live, info, pixels=desktop_preview)
         return {
@@ -363,6 +365,7 @@ class Dashboard(BaseHTTPRequestHandler):
             "/app.js?v=0.6.0": ("app.js", "text/javascript"),
             "/app.js?v=0.8.3": ("app.js", "text/javascript"),
             "/app.js?v=0.8.7": ("app.js", "text/javascript"),
+            "/app.js?v=0.8.9": ("app.js", "text/javascript"),
             "/app.css": ("app.css", "text/css"),
         }
         if self.path not in assets or self.headers.get("Host") != self.server.hostport:
