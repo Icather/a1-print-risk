@@ -156,7 +156,7 @@ class Store:
             )
 
     def dataset(self, include_vision=False):
-        rows = self.db.execute("""
+        query = """
             SELECT r.source,r.run,p.package,p.plate,p.toolpath,p.features,o.label,o.origin,o.method
             FROM runs r JOIN archives a ON (a.source,a.archive)=(r.source,r.archive)
             JOIN plates p ON p.package=a.package AND p.plate=COALESCE(r.chosen_plate,
@@ -170,8 +170,14 @@ class Store:
                 AND (o.video IS NULL OR o.video=r.video)
                 AND (r.video IS NOT NULL OR (o.origin='human' AND
                      json_type(o.evidence,'$.confirmed_without_video')='true'))
-            ORDER BY r.source,r.run
-        """, (int(include_vision),))
+        """
+        # CLI-only libraries can predate the contribution tables. Do not create a key on export.
+        if self.db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='exchange'").fetchone():
+            query += """
+                AND NOT EXISTS (SELECT 1 FROM exchange x
+                                WHERE x.source=r.source AND x.run=r.run AND x.excluded=1)
+            """
+        rows = self.db.execute(query + " ORDER BY r.source,r.run", (int(include_vision),))
         for row in rows:
             features = json.loads(row["features"])
             if features.get("printer_model") != "Bambu Lab A1":

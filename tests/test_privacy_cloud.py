@@ -93,6 +93,34 @@ class RecordingTests(unittest.TestCase):
         self.assertIsNone(prepare(self.store)["records"][0]["data"])
         self.assertFalse(list(self.store.dataset()))
 
+    def test_external_interruption_excluded_from_all_local_training_paths(self):
+        from a1risk.__main__ import export_dataset
+
+        self.complete()
+        self.bind_slice()
+        api(self.store, "review", {
+            **self.row(), "label": "visible_failure", "confirmed_without_video": True,
+            "custom_issue": "换料长暂停后错层", "annotation": {
+                "issues": ["shift", "other"], "layer": None, "regions": []
+            },
+        })
+        self.assertEqual([r["target"] for r in self.store.dataset()], [1])
+        api(self.store, "exclude", {**self.row(), "value": True})
+        row = self.row()
+        self.assertEqual(row["label"], "visible_failure")
+        self.assertEqual(row["reason"], "shift")
+        self.assertIsNone(row["annotation"]["layer"])
+        self.assertTrue(row["excluded"])
+        self.assertFalse(list(received_rows(self.store, with_local=True)))
+        self.assertIsNone(prepare(self.store))
+        self.assertEqual(self.store.stats()["eligible_reviewed_runs"], 0)
+        for include_vision in (True, False):
+            self.assertFalse(list(self.store.dataset(include_vision)))
+            self.assertEqual(export_dataset(self.store, include_vision)["samples"], 0)
+        api(self.store, "exclude", {**row, "value": False})
+        self.assertEqual([r["target"] for r in self.store.dataset()], [1])
+        self.assertEqual(len(list(received_rows(self.store, with_local=True))), 1)
+
     def test_old_unconfirmed_labels_kept_but_excluded(self):
         self.complete()
         self.bind_slice()
