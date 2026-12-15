@@ -30,6 +30,7 @@ from .contributions import (
     prepare,
     receive,
     received_rows,
+    review_group,
     utc,
 )
 from .receiver import deliver, endpoint, export_received
@@ -86,6 +87,7 @@ def public_row(row):
         "share_annotation": bool(current and evidence.get("share_annotation")),
         "excluded": bool(row["excluded"]),
         "usable": bool(payload),
+        "review_group": review_group(row, payload),
         "rev": row["rev"] or 0,
         "observation": row["observation"],
         "version": hashlib.sha256(
@@ -368,6 +370,7 @@ class Dashboard(BaseHTTPRequestHandler):
             "/app.js?v=0.8.3": ("app.js", "text/javascript"),
             "/app.js?v=0.8.7": ("app.js", "text/javascript"),
             "/app.js?v=0.8.9": ("app.js", "text/javascript"),
+            "/app.js?v=0.8.11": ("app.js", "text/javascript"),
             "/app.css": ("app.css", "text/css"),
         }
         if self.path not in assets or self.headers.get("Host") != self.server.hostport:

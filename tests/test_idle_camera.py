@@ -165,9 +165,59 @@ class StreamTests(unittest.TestCase):
         self.assertFalse(btn.isEnabled())
         self.assertFalse(btn.isChecked())
 
+    def test_fleet_counts_refresh_by_device_without_changing_selection(self):
+        from PySide6.QtCore import QTimer
+        from PySide6.QtWidgets import QLabel, QMainWindow, QTableWidget
+        from a1risk.camera_ui import Cameras
+        from a1risk.fleet_ui import manage
+
+        other = desktop.new_profile(self.root, "192.168.5.11")
+        window = QMainWindow()
+        window.root = self.root
+        window.cameras = Cameras(window)
+        self.addCleanup(window.deleteLater)
+        rows = [(self.root, self.live["host"], True, "ready", 0, False, ""),
+                (other, "192.168.5.11", False, "", None, False, "")]
+        result = {self.root: (1, 2), other: None}
+        snapshots = []
+
+        def inspect():
+            dlg = self.app.activeModalWidget()
+            table = dlg.findChild(QTableWidget)
+            if table.item(1, 3).text() == "…" or (
+                    snapshots and table.item(1, 3).text() == "—"):
+                QTimer.singleShot(25, inspect)
+                return
+            labels = [lb.text() for lb in dlg.findChildren(QLabel) if "合计" in lb.text()]
+            snapshots.append((table.currentRow(), table.item(1, 3).text(), table.item(1, 4).text(), labels))
+            if len(snapshots) == 1:
+                table.setCurrentCell(1, 3)
+                result[other] = (4, 3)
+                timer = next(t for t in dlg.findChildren(QTimer) if t.interval() == 6000)
+                timer.timeout.emit()
+                QTimer.singleShot(25, inspect)
+            else:
+                dlg.reject()
+
+        with (patch.object(desktop, "discover", return_value={"fleet": rows}),
+              patch("a1risk.fleet_ui.review_counts", side_effect=result.get)):
+            QTimer.singleShot(0, inspect)
+            watchdog = QTimer()
+            watchdog.setSingleShot(True)
+            watchdog.timeout.connect(lambda: self.app.activeModalWidget().reject())
+            watchdog.start(4000)
+            manage(window)
+            watchdog.stop()
+        self.assertEqual(len(snapshots), 2)
+        self.assertEqual(snapshots[0][:3], (0, "—", "—"))
+        self.assertIn("1 台暂未计入", snapshots[0][3][0])
+        self.assertEqual(snapshots[1][:3], (1, "4", "3"))
+        self.assertIn("待复核 5 条", snapshots[1][3][0])
+        self.assertIn("可贡献 5 条", snapshots[1][3][0])
+
     def test_fleet_dialog_renames_selected_profile(self):
         from PySide6.QtCore import QTimer
-        from PySide6.QtWidgets import QMainWindow, QPushButton, QListWidget, QLineEdit
+        from PySide6.QtWidgets import QMainWindow, QPushButton, QTableWidget, QLineEdit
         from a1risk.camera_ui import Cameras
         from a1risk.fleet_ui import manage
 
@@ -189,11 +239,11 @@ class StreamTests(unittest.TestCase):
         def choose():
             dlg = self.app.activeModalWidget()
             try:
-                listing = dlg.findChild(QListWidget)
-                listing.setCurrentRow(1)
+                listing = dlg.findChild(QTableWidget)
+                listing.setCurrentCell(1, 0)
                 QTimer.singleShot(0, edit)
                 press(dlg, "重命名")
-                observed.append(listing.currentItem().text())
+                observed.append((listing.item(1, 0).text(), listing.item(1, 2).text()))
             finally:
                 dlg.reject()
 
@@ -202,7 +252,7 @@ class StreamTests(unittest.TestCase):
         with patch.object(desktop, "discover", return_value={"fleet": rows}):
             QTimer.singleShot(0, choose)
             manage(window)
-        self.assertIn("第二台", observed[0])
-        self.assertIn("打印中 30% · 剩余约 17 分钟", observed[0])
+        self.assertIn("第二台", observed[0][0])
+        self.assertIn("打印中 30% · 剩余约 17 分钟", observed[0][1])
         self.assertEqual(desktop.profile_alias(other), "第二台")
         self.assertFalse(desktop.profile_alias(self.root))

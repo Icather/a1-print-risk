@@ -3,12 +3,53 @@
 import os
 import subprocess
 import sys
+from concurrent.futures import ThreadPoolExecutor
 
-from PySide6.QtCore import QProcess, QTimer
-from PySide6.QtWidgets import QLineEdit, QListWidget, QMessageBox
+from PySide6.QtCore import QProcess, Qt, QTimer
+from PySide6.QtGui import QColor
+from PySide6.QtWidgets import (
+    QAbstractItemView, QHeaderView, QLineEdit, QMessageBox, QTableWidget, QTableWidgetItem,
+)
 
 from . import desktop
-from .desktop_ui import Form, button, layout
+from .contributions import review_counts
+from .desktop_ui import Form, button, label, layout
+
+
+def _counts(paths):
+    return {path: review_counts(path) for path in paths}
+
+
+def _table():
+    table = QTableWidget(0, 5)
+    table.setAccessibleName("各台打印机的状态和复核数量")
+    table.setHorizontalHeaderLabels(["设备", "连接地址", "打印状态", "待复核", "可贡献"])
+    table.setEditTriggers(QAbstractItemView.NoEditTriggers)
+    table.setSelectionMode(QAbstractItemView.SingleSelection)
+    table.setSelectionBehavior(QAbstractItemView.SelectRows)
+    table.setShowGrid(False)
+    table.setWordWrap(False)
+    table.verticalHeader().hide()
+    head = table.horizontalHeader()
+    head.setHighlightSections(False)
+    head.setSectionsClickable(False)
+    head.setSectionResizeMode(QHeaderView.Fixed)
+    head.setSectionResizeMode(2, QHeaderView.Stretch)
+    head.setFixedHeight(34)
+    for col, width in ((0, 176), (1, 162), (3, 90), (4, 90)):
+        table.setColumnWidth(col, width)
+    for col in range(3):
+        table.horizontalHeaderItem(col).setTextAlignment(Qt.AlignLeft | Qt.AlignVCenter)
+    table.horizontalHeaderItem(3).setToolTip("已结束且仍需核对结果或补齐切片等信息的记录")
+    table.horizontalHeaderItem(4).setToolTip("符合贡献条件的人工复核记录，包括已提交的记录")
+    table.setStyleSheet("""
+        QTableWidget { border:1px solid #dce6e2; background:white; outline:none;
+                       selection-background-color:#def3eb; selection-color:#075e4c; }
+        QHeaderView::section { background:#eff5f3; padding:0 9px; border:none;
+                               font-weight:600; color:#466460; }
+        QTableWidget::item { border-bottom:1px solid #edf3f1; padding:0 9px; }
+    """)
+    return table
 
 
 def open_profile(path):
@@ -27,15 +68,56 @@ def open_profile(path):
 def manage(window):
     root = window.root
     dlg = Form(window, "多机管理", cancel="关闭")
-    dlg.resize(850, 500)
+    dlg.setMinimumWidth(850)
+    dlg.resize(960, 624)
     dlg.note(
         "每台 A1 独立采集。重命名只改本机显示名称。空闲串流只在本机显示，开始打印时自动关闭。"
     )
-    listing = QListWidget()
+    totals = label(dlg.body, "正在统计本机记录…", "accent")
+    listing = _table()
     dlg.body.addWidget(listing, 1)
     info = dlg.note("")
     paths = []
     running_by_path = {}
+    counts = {}
+    executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="fleet-counts")
+    pending = None
+    poll = QTimer(dlg)
+
+    def show_counts():
+        review = ready = unavailable = 0
+        for row, path in enumerate(paths):
+            pair = counts.get(path)
+            if pair is not None:
+                review += pair[0]
+                ready += pair[1]
+            else:
+                unavailable += 1
+            for col, title, color in ((3, "待复核", "#995413"), (4, "可贡献", "#00745e")):
+                value = pair[col - 3] if pair is not None else None
+                item = listing.item(row, col)
+                item.setText(str(value) if value is not None else "…" if path not in counts else "—")
+                item.setTextAlignment(Qt.AlignCenter)
+                item.setForeground(QColor(color if value else "#708884"))
+                item.setToolTip(f"{title} {value} 条" if value is not None else
+                                "正在统计" if path not in counts else "暂时无法读取，稍后自动重试")
+        if any(path not in counts for path in paths):
+            totals.setText("正在统计本机记录…")
+        elif unavailable == len(paths):
+            totals.setText("暂无可读取的统计，稍后自动重试")
+        else:
+            suffix = f"    ·    {unavailable} 台暂未计入" if unavailable else ""
+            totals.setText(f"合计    待复核 {review} 条    ·    可贡献 {ready} 条{suffix}")
+
+    def receive_counts():
+        nonlocal pending, counts
+        if pending is not None and pending.done():
+            poll.stop()
+            counts = pending.result()
+            pending = None
+            show_counts()
+
+    poll.timeout.connect(receive_counts)
 
     def selected_path():
         index = listing.currentRow()
@@ -52,10 +134,12 @@ def manage(window):
             info.setText(f"{count} 台正在采集    ·    {hint}")
 
     def refresh():
+        nonlocal pending
         rows = desktop.discover(root, fleet=True)
         selected = selected_path() or root
+        scroll = listing.verticalScrollBar().value()
         listing.blockSignals(True)
-        listing.clear()
+        listing.setRowCount(len(rows["fleet"]))
         paths.clear()
         running_by_path.clear()
         for p, host, running, stage, _, error, progress_text in rows["fleet"]:
@@ -70,27 +154,34 @@ def manage(window):
                     "pairing": "正在连接",
                 }.get(stage, "采集中")
                 notice = rows.get("camera_warnings", {}).get(p)
-                if notice:
-                    status += " · " + notice
-                if error:
-                    status += " · 请查看设备提示"
-            listing.addItem(
-                f"  {desc}    {host or '待配对'}     ·     {status}"
-                + ("    ·    当前窗口" if p == root else "")
-            )
-            item = listing.item(listing.count() - 1)
-            item.setToolTip(item.text())
+                if notice or error:
+                    status += "\n" + (notice or "请查看设备提示")
+            row = len(paths)
+            listing.setRowHeight(row, 56 if "\n" in status else 44)
+            name = desc + ("（当前）" if p == root else "")
+            for col, value in enumerate((name, host or "待配对", status, "", "")):
+                item = listing.item(row, col)
+                if item is None:
+                    item = QTableWidgetItem()
+                    listing.setItem(row, col, item)
+                item.setText(value)
+                item.setToolTip(value)
             paths.append(p)
-        listing.setCurrentRow(paths.index(selected) if selected in paths else 0)
+        show_counts()
+        listing.setCurrentCell(paths.index(selected) if selected in paths else 0, 0)
+        listing.verticalScrollBar().setValue(scroll)
         listing.blockSignals(False)
         update_actions()
+        if pending is None:
+            pending = executor.submit(_counts, tuple(paths))
+            poll.start(80)
 
     def rename():
         path = selected_path()
         if path is None:
             return
         edit = Form(dlg, "重命名打印机")
-        edit.note(listing.currentItem().text().strip())
+        edit.note(listing.item(listing.currentRow(), 0).text())
         name = edit.field("本机显示名称 · 最多 24 个字符", desktop.profile_alias(path))
         name.setPlaceholderText("留空恢复默认名称")
         name.selectAll()
@@ -148,7 +239,7 @@ def manage(window):
     actions.addWidget(host, 1)
     button(actions, "添加 A1", add, "primary")
     listing.itemDoubleClicked.connect(lambda _: choose())
-    listing.currentRowChanged.connect(update_actions)
+    listing.currentCellChanged.connect(update_actions)
     window.cameras.changed.connect(update_actions)
     refresh()
     timer = QTimer(dlg)
@@ -158,5 +249,7 @@ def manage(window):
         dlg.exec()
     finally:
         timer.stop()
+        poll.stop()
+        executor.shutdown(wait=False, cancel_futures=True)
         window.cameras.changed.disconnect(update_actions)
         window.cameras.close_all(dlg)

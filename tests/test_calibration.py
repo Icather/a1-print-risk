@@ -11,7 +11,7 @@ from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 from a1risk import acceptance, calibration, dashboard, local_printer
-from a1risk.contributions import init, local_rows
+from a1risk.contributions import init, local_rows, review_counts
 from a1risk.store import open_store
 
 
@@ -52,6 +52,7 @@ class CalibrationTests(unittest.TestCase):
             self.assertEqual(len(local_rows(self.store)), 1)
         self.evidence(1)
         self.assertFalse(local_rows(self.store))
+        self.assertEqual(review_counts(self.root), (0, 0))
         self.assertEqual(self.store.db.execute("SELECT COUNT(*) FROM runs").fetchone()[0], 1)
         self.store.observe(self.source, 1, "human", "review", "unknown")
         self.assertEqual(len(local_rows(self.store)), 1)

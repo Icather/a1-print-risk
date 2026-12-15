@@ -677,7 +677,7 @@ class Window(QMainWindow):
 
     @staticmethod
     def eligible(row):
-        return row["usable"] and row["origin"] == "human" and not row["excluded"]
+        return row["review_group"] == "ready"
 
     def show_rows(self, index):
         self.filter = index
@@ -686,7 +686,7 @@ class Window(QMainWindow):
         self.rows = [
             r
             for r in self.info["records"]
-            if not index or (not r["excluded"] and self.eligible(r) == (index == 2))
+            if not index or r["review_group"] == ("pending" if index == 1 else "ready")
         ]
         selected = self.row and self.row["id"]
         pos = next((i for i, r in enumerate(self.rows) if r["id"] == selected), 0)

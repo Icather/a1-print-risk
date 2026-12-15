@@ -10,7 +10,7 @@ from unittest.mock import patch
 from zipfile import ZipFile
 
 from a1risk.annotations import validate_annotation
-from a1risk.contributions import init, local_rows, prepare, receive, received_rows
+from a1risk.contributions import exclude, init, local_rows, prepare, receive, received_rows, review_counts
 from a1risk.dashboard import api, public_row
 from a1risk.forecast import forecast
 from a1risk.store import open_store
@@ -69,6 +69,38 @@ class SuiteTests(unittest.TestCase):
             },
         )
         return public_row(local_rows(self.db)[0])
+
+    def test_fleet_counts_match_finished_review_queues_and_do_not_change_evidence(self):
+        self.assertEqual(review_counts(self.db.root), (1, 0))
+        self.review()
+        self.add_run(2, self.digest)
+        self.add_run(3, self.digest)
+        self.db.observe("local", 3, "vision", "mock/completed", "visible_failure", f"{103:064x}")
+        self.db.record_run("local", {"id": 4, "status": "printing"})
+        self.db.record_run("local", {"id": 5, "status": "failed"})
+        self.db.record_run("local", {"id": 6, "status": "interrupted"})
+        self.assertEqual(review_counts(self.db.root), (3, 1))
+        exclude(self.db, "local", 2, True)
+        self.assertEqual(review_counts(self.db.root), (2, 1))
+        self.assertEqual(review_counts(self.receiver.root), (0, 0))
+        buckets = {r["run"]: public_row(r)["review_group"] for r in local_rows(self.db)}
+        self.assertEqual(buckets, {1: "ready", 2: None, 3: "pending", 4: None, 5: "pending", 6: None})
+        exclude(self.db, "local", 1, True)
+        self.assertEqual(review_counts(self.db.root), (2, 0))
+        exclude(self.db, "local", 1, False)
+        self.assertEqual(review_counts(self.db.root), (2, 1))
+        self.assertEqual(self.db.db.execute("SELECT COUNT(*) FROM observations").fetchone()[0], 2)
+
+    def test_fleet_count_does_not_create_libraries_or_hide_failed_reads(self):
+        new = self.root / "empty"
+        new.mkdir()
+        self.assertEqual(review_counts(new), (0, 0))
+        self.assertEqual(list(new.iterdir()), [])
+        bad = new / "index.sqlite3"
+        bad.write_bytes(b"broken")
+        self.assertIsNone(review_counts(new))
+        self.assertEqual(bad.read_bytes(), b"broken")
+        self.assertEqual(review_counts(self.db.root), (1, 0))
 
     def test_custom_issue_is_local_even_with_detailed_sharing(self):
         row = public_row(local_rows(self.db)[0])

@@ -5,7 +5,10 @@ import json
 import math
 import re
 import secrets
+import sqlite3
+from contextlib import closing
 from datetime import datetime, timezone
+from types import SimpleNamespace
 
 from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives.asymmetric.ed25519 import (
@@ -195,6 +198,33 @@ def candidate(row):
         if not isinstance(note, dict) or any(note.values()):
             result["annotation"] = validate_annotation(note, safe["layer_count"], bool(row["video"]))
     return result, "已复核" if row["origin"] == "human" else "视觉候选"
+
+
+def review_group(row, payload):
+    """Use one set of review queues for desktop, web and fleet summaries."""
+    if row["excluded"] or row["state"] not in FINISHED:
+        return None
+    return "ready" if row["origin"] == "human" and payload else "pending"
+
+
+def review_counts(root):
+    """Count one private library without running setup, creating keys or opening footage."""
+    index = root.absolute() / "index.sqlite3"
+    try:
+        try:
+            index.stat()
+        except FileNotFoundError:
+            return 0, 0
+        with closing(sqlite3.connect(index.as_uri() + "?mode=ro", uri=True, timeout=.2)) as db:
+            db.row_factory = sqlite3.Row
+            counts = {"pending": 0, "ready": 0}
+            for row in local_rows(SimpleNamespace(root=root, db=db)):
+                group = review_group(row, candidate(row)[0])
+                if group:
+                    counts[group] += 1
+            return counts["pending"], counts["ready"]
+    except (OSError, sqlite3.Error, ValueError, KeyError, TypeError, AttributeError, OverflowError):
+        return None  # A busy or incompatible library must not look like an empty one.
 
 
 def exclude(store, source, run, value):

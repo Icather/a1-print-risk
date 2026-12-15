@@ -58,7 +58,7 @@ function time(value) {
   return value?new Date(value).toLocaleString("zh-CN",{month:"2-digit",day:"2-digit",hour:"2-digit",minute:"2-digit",hour12:false}):"时间待确认";
 }
 function rows(){
-  return info.records.filter(r=>filter==="all" || (filter==="ready" ? r.usable && !r.excluded : !r.usable && !r.excluded));
+  return info.records.filter(r=>filter==="all" || r.review_group===filter);
 }
 function printName(r) {
   const mat=Array.isArray(r.material)?r.material.join("/"):r.material;
@@ -70,7 +70,7 @@ function render() {
   $("jobs").replaceChildren();
   for (const row of jobs) {
     const b=button($("jobs"),"",()=>{selected=row;render();},"job"+(row===selected?" on":""));
-    tag(b,"span",row.excluded?"已排除":row.status,"tag"+(row.usable&&!row.excluded?" good":""));
+    tag(b,"span",row.excluded?"已排除":row.status,"tag"+(row.review_group==="ready"?" good":""));
     tag(b,"strong",time(row.day)); tag(b,"p",printName(row));
     tag(b,"p",(stateNames[row.state]||row.state)+" · "+(row.video?"已归档录像":row.capture?.text||(row.state==="printing"?"尚未归档":"暂无录像")));
   }
@@ -123,7 +123,7 @@ async function refresh(){
   $("pair").textContent=rec.running?"● 采集器运行中 · "+rec.host:"连接打印机";
   $("record").textContent=rec.running?(rec.paused?"正在停止…":"记录已开 · 点击关闭"):"记录已关 · 点击开启";
   $("record").disabled=rec.running&&rec.paused;
-  const n=info.records.filter(r=>r.usable&&!r.excluded&&r.origin==="human").length;
+  const n=info.records.filter(r=>r.review_group==="ready").length;
   $("desc").textContent=info.records.length+" 次实打 · 已归档录像 "+info.records.filter(r=>r.video).length+" 段 · "+n+" 条可贡献的人工样本";
   $("receiver").textContent="接收库已复核 "+info.received+" 条 · 自动同步"+(info.auto?"已开启":"已关闭");
   $("warning").textContent=info.error||rec.error||"";
