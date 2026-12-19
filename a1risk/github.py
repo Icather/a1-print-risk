@@ -70,7 +70,7 @@ def run(args, payload=None):
             capture_output=True,
             check=False,
             env=environment(),
-            timeout=45,
+            timeout=300 if any("/git/blobs" in arg for arg in args) else 45,
             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
         )
     except (OSError, subprocess.TimeoutExpired) as exc:

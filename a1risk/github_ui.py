@@ -1,4 +1,4 @@
-"""Native GitHub sign-in and explicit, previewed public contributions."""
+"""Native GitHub sign-in, previewed public contributions and encrypted originals."""
 
 import json
 import re
@@ -23,7 +23,7 @@ from PySide6.QtWidgets import (
     QPlainTextEdit,
 )
 
-from . import github
+from . import github, originals
 from .desktop_ui import button, label, layout
 from .store import open_store
 
@@ -35,6 +35,9 @@ class GitHubDialog(QDialog):
         super().__init__(parent)
         self.root = root
         self.identity = self.bundle = self.process = None
+        self.original_mode = False
+        self.original_plan = None
+        self.original_link = ""
         self.busy = False
         self.finished_job.connect(self.done_job)
         self.finished.connect(self.deleteLater)
@@ -66,7 +69,9 @@ class GitHubDialog(QDialog):
         self.device(False)
         row = layout(horizontal=True)
         box.addLayout(row)
-        label(row, "公开数据预览", "accent")
+        self.title = label(row, "公开数据预览", "accent")
+        self.originals_button = button(row, "加密上传原件", self.toggle_originals)
+        self.originals_button.setAutoDefault(False)
         row.addStretch()
         self.scope = QComboBox()
         if selected:
@@ -79,13 +84,13 @@ class GitHubDialog(QDialog):
         self.viewer.setReadOnly(True)
         self.viewer.setPlaceholderText("先完成结果标注。也可直接复制 AI 指令模板，无需登录。")
         box.addWidget(self.viewer, 1)
-        label(
+        self.public_target = label(
             box,
             "目标  ·  Icather/a1-print-risk   /   main     ·     只提交上方签名 JSON，不上传原始切片、录像或凭据。",
             "muted",
             True,
         )
-        label(
+        self.public_warning = label(
             box,
             "公开分支和 PR 会关联账号、签名公钥及摘要。撤回只能从后续训练集中排除，历史仍可见。复制给 AI 也会分享预览中的数据。",
             "warn",
@@ -93,6 +98,24 @@ class GitHubDialog(QDialog):
         )
         self.consent = QCheckBox("我有权公开这批数据，同意用于项目研究和训练")
         box.addWidget(self.consent)
+        self.original_contents = label(
+            box,
+            "原始切片内可能含其他盘的模型、工程设置、个人信息及缩略图。"
+            "还会提供关联 STL、打印时间、逐层记录、手填标注原文和三维笔迹。排除录像及独立相机画面。",
+            "muted",
+            True,
+        )
+        self.original_rights = QCheckBox("我有权提供上述全部原件，同意项目维护者用于研究及训练")
+        box.addWidget(self.original_rights)
+        self.original_warning = label(
+            box,
+            "密文将上传至公开 GitHub 分支，并向 Icather/a1-print-risk 创建独立 PR。"
+            "账号与文件大小公开，维护者可解密，GitHub 历史可能长期留存，撤回困难。",
+            "warn",
+            True,
+        )
+        self.original_permission = QCheckBox("我理解上述公开信息和长期留存风险，同意上传本批密文")
+        box.addWidget(self.original_permission)
         self.notice = label(box, "可通过 GitHub 提交，或复制指令交给 AI 代办。", "accent", True)
         row = layout(horizontal=True)
         box.addLayout(row)
@@ -102,9 +125,13 @@ class GitHubDialog(QDialog):
         row.addStretch()
         self.copy = button(row, "复制 AI 代提交指令", self.copy_prompt)
         self.send = button(row, "一键创建 PR", self.publish, "primary")
-        for b in (self.copy, self.send, self.signin):
+        self.original_last = button(row, "查看原件 PR", self.open_original_last, "link")
+        self.original_send = button(row, "确认并加密上传", self.publish_originals, "primary")
+        for b in (self.copy, self.send, self.signin, self.original_last, self.original_send):
             b.setAutoDefault(False)
         self.consent.toggled.connect(self.controls)
+        self.original_rights.toggled.connect(self.controls)
+        self.original_permission.toggled.connect(self.controls)
         self.scope.currentIndexChanged.connect(self.refresh)
         self.refresh()
 
@@ -119,14 +146,36 @@ class GitHubDialog(QDialog):
         self.signin.setVisible(not self.identity)
         self.signout.setVisible(bool(self.identity))
         ready = not self.busy and self.process is None
-        for widget in (self.signin, self.signout, self.reload, self.scope):
+        for widget in (self.signin, self.signout, self.reload, self.scope, self.originals_button):
             widget.setEnabled(ready)
         self.consent.setEnabled(bool(self.bundle) and not self.busy)
-        self.send.setEnabled(bool(ready and self.identity and self.bundle and self.consent.isChecked()))
+        self.send.setEnabled(
+            bool(ready and not self.original_mode and self.identity and self.bundle and self.consent.isChecked())
+        )
         self.copy.setEnabled(not self.busy)
-        self.last.setVisible(bool(self.link))
+        self.last.setVisible(not self.original_mode and bool(self.link))
+        original_ready = bool(ready and self.original_mode and self.identity and self.original_plan)
+        self.original_rights.setEnabled(original_ready)
+        self.original_permission.setEnabled(original_ready)
+        self.original_send.setEnabled(
+            original_ready and self.original_rights.isChecked() and self.original_permission.isChecked()
+        )
+        self.original_last.setVisible(self.original_mode and bool(self.original_link))
+        for widget in (self.public_target, self.public_warning, self.consent, self.copy, self.send):
+            widget.setVisible(not self.original_mode)
+        for widget in (
+            self.original_contents,
+            self.original_rights,
+            self.original_warning,
+            self.original_permission,
+            self.original_send,
+        ):
+            widget.setVisible(self.original_mode)
 
     def refresh(self):
+        if self.original_mode:
+            self.refresh_originals()
+            return
         self.consent.setChecked(False)
         self.files.hide()
         self.link = ""
@@ -160,6 +209,84 @@ class GitHubDialog(QDialog):
             self.summary.setText("预览失败，请检查本机记录并刷新。")
         self.controls()
 
+    def reset_original_consent(self):
+        self.original_rights.setChecked(False)
+        self.original_permission.setChecked(False)
+
+    def toggle_originals(self):
+        if self.busy or self.process is not None:
+            return
+        self.original_mode = not self.original_mode
+        self.consent.setChecked(False)
+        self.reset_original_consent()
+        self.original_plan = None
+        self.files.hide()
+        self.title.setText("原件加密预览" if self.original_mode else "公开数据预览")
+        self.originals_button.setText("返回公开数据贡献" if self.original_mode else "加密上传原件")
+        self.scope.setItemText(
+            self.scope.count() - 1,
+            "本机此库全部已结束未排除记录" if self.original_mode else "本机此库全部待提交记录",
+        )
+        self.viewer.setPlaceholderText(
+            "请刷新以生成本机原件预览。" if self.original_mode else "先完成结果标注。也可直接复制 AI 指令模板，无需登录。"
+        )
+        if self.original_mode:
+            area = self.screen().availableGeometry()
+            self.resize(min(max(self.width(), 850), area.width() - 50), min(790, area.height() - 65))
+        else:
+            self.notice.setText("可通过 GitHub 提交，或复制指令交给 AI 代办。")
+        self.refresh()
+
+    def refresh_originals(self):
+        if self.busy or self.process is not None:
+            return
+        self.reset_original_consent()
+        self.original_plan = None
+        self.original_link = ""
+        self.summary.setText("请核对本批每盘文件、缺失项、大小及指纹。")
+        self.viewer.clear()
+        selected = self.scope.currentData()
+
+        def preview():
+            with open_store(self.root) as store:
+                return originals.preview(store, selected)
+
+        self.job(preview, self.previewed_originals, "正在本机读取原件并计算指纹…")
+
+    def previewed_originals(self, plan):
+        self.original_plan = plan
+        self.show_original_preview()
+        self.notice.setText("请登录 GitHub 后逐项确认。" if not self.identity else "请核对本批范围并逐项确认。")
+
+    def show_original_preview(self):
+        if self.original_plan:
+            account = "@" + self.identity[0] if self.identity else "尚未登录"
+            self.viewer.setPlainText(
+                f"GitHub 账号：{account}\n备份范围：{self.scope.currentText()}\n\n"
+                + self.original_plan.summary
+            )
+
+    def publish_originals(self):
+        if not self.original_send.isEnabled():
+            return
+        selected = self.scope.currentData()
+        plan, identity = self.original_plan, self.identity
+        self.reset_original_consent()
+
+        def send():
+            with open_store(self.root) as store:
+                return originals.publish(store, selected, plan, identity, consent=True)
+
+        self.job(send, self.submitted_originals, "正在复核本批原件、加密并创建独立 PR，请等待…")
+
+    def submitted_originals(self, link):
+        self.original_link = link
+        self.notice.setText("已创建或找到本批加密原件 PR，点击「查看原件 PR」查看。")
+
+    def open_original_last(self):
+        if self.original_link:
+            QDesktopServices.openUrl(QUrl(self.original_link))
+
     def job(self, task, callback, message):
         self.busy = True
         self.notice.setText(message)
@@ -186,6 +313,9 @@ class GitHubDialog(QDialog):
         if error:
             self.notice.setText(error)
             self.consent.setChecked(False)
+            self.reset_original_consent()
+            if self.original_mode and self.original_plan is None:
+                self.summary.setText("暂无可确认的原件预览，请刷新重试。")
         else:
             callback(value)
         self.controls()
@@ -209,6 +339,10 @@ class GitHubDialog(QDialog):
         self.identity = user
         self.notice.setText("账号已核对，请确认本次公开范围。")
         self.consent.setChecked(False)
+        self.reset_original_consent()
+        if self.original_mode:
+            self.show_original_preview()
+            self.notice.setText("账号已核对，请确认本批原件。")
 
     def logout(self):
         if (
@@ -226,6 +360,9 @@ class GitHubDialog(QDialog):
     def logged_out(self, _):
         self.identity = None
         self.consent.setChecked(False)
+        self.reset_original_consent()
+        if self.original_mode:
+            self.show_original_preview()
         self.notice.setText("已退出此 GitHub CLI 账号。")
 
     def start_browser(self):
@@ -268,7 +405,11 @@ class GitHubDialog(QDialog):
         self.buffer = b""
         self.device(False)
         if result:
-            self.notice.setText("授权未完成，请检查网络后重试。也可直接复制 AI 指令。")
+            self.notice.setText(
+                "授权未完成，请检查网络后重试。"
+                if self.original_mode
+                else "授权未完成，请检查网络后重试。也可直接复制 AI 指令。"
+            )
             self.controls()
         else:
             self.job(github.account, self.connected, "正在确认登录账号…")

@@ -217,7 +217,7 @@ class Review(QDialog):
         self.onset_label = label(right, "", "muted", True)
         self.describe_onset()
         right.addStretch()
-        self.share = QCheckBox("贡献时附上问题与层号，手动输入的原文、三维模型和笔迹仅存本机")
+        self.share = QCheckBox("普通贡献附问题与层号。分享手填原文、模型和笔迹需另行授权原件上传")
         self.share.setChecked(row.get("share_annotation", False))
         main.addWidget(self.share)
         footer = layout(horizontal=True)
