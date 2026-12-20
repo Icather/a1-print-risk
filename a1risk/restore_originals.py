@@ -30,9 +30,11 @@ def receiver_key(backup=None):
     return private
 
 
-def restore(folder, output, private):
+def _decrypt(folder, output, private, *, kind=o.FORMAT):
     with (folder / "manifest.json").open("rb") as handle:
-        manifest = o.verify_manifest(handle.read(128 * 1024 + 1))
+        manifest = o.verify_manifest(handle.read(128 * 1024 + 1), kind=kind)
+    if kind == o.TRAINING and sum(p["size"] for p in manifest["parts"]) > 17 * 1024**2:
+        raise ValueError("训练包超限")
     secret = private.decrypt(bytes.fromhex(manifest["wrapped"]), o.OAEP)
     cipher = AESGCM(secret)
     with tempfile.TemporaryDirectory(dir=output.parent) as tmp:
@@ -43,7 +45,15 @@ def restore(folder, output, private):
                     raw = f.read(part["size"] + 1)
                 if len(raw) != part["size"] or hashlib.sha256(raw).hexdigest() != part["sha256"]:
                     raise ValueError("密文分块缺失或已损坏")
-                stream.write(cipher.decrypt(n.to_bytes(12, "big"), raw, o.aad(manifest["batch"], n)))
+                stream.write(cipher.decrypt(n.to_bytes(12, "big"), raw, o.aad(manifest["batch"], n, kind)))
+        os.link(validated, output)
+    return manifest
+
+
+def restore(folder, output, private):
+    with tempfile.TemporaryDirectory(dir=output.parent) as tmp:
+        validated = Path(tmp) / "checked.zip"
+        manifest = _decrypt(folder, validated, private)
         with zipfile.ZipFile(validated) as z:
             if any(p.compress_type != zipfile.ZIP_STORED or p.file_size != p.compress_size
                    for p in z.infolist()) or z.getinfo("打印记录.json").file_size > 256 * 1024**2:

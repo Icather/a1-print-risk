@@ -58,11 +58,12 @@ class PortableTests(unittest.TestCase):
             "fixture", {"id": 2, "status": "completed", "archive_id": 7, "plate_id": 1}
         )
 
-    def test_github_template_login_preview_and_submission(self):
+    def test_github_training_preview_login_and_encrypted_submission(self):
+        from hashlib import sha256
+        from io import BytesIO
         from PySide6.QtCore import QThreadPool
-        from PySide6.QtWidgets import QApplication
 
-        from a1risk import github
+        from a1risk import github, training
         from a1risk.contributions import local_rows
         from a1risk.dashboard import rid
         from a1risk.github_ui import GitHubDialog
@@ -72,42 +73,57 @@ class PortableTests(unittest.TestCase):
             self.app.processEvents()
             self.assertFalse(dlg.busy)
 
-        with patch.object(QApplication, "clipboard") as clipboard:
-            dlg = GitHubDialog(None, self.root)
-            dlg.copy.click()
-            self.assertIn("模板", clipboard.return_value.setText.call_args.args[0])
-            self.assertFalse(dlg.send.isEnabled())
-            dlg.reject()
-            self.add_run()
-            self.store.observe(
-                "fixture",
-                2,
-                "human",
-                "manual",
-                "visibly_complete",
-                evidence={"confirmed_without_video": True},
-            )
-            key = rid(next(iter(local_rows(self.store))))
-            dlg = GitHubDialog(None, self.root, key)
-            self.assertTrue(dlg.bundle)
-            self.assertFalse(dlg.send.isEnabled())
-            dlg.consent.setChecked(True)
-            dlg.copy.click()
-            self.assertIn(dlg.bundle["signature"], clipboard.return_value.setText.call_args.args[0])
-            with patch.object(github, "account", return_value=("fixture", 1)):
-                dlg.signin.click()
-                finish()
-            self.assertFalse(dlg.send.isEnabled())
-            dlg.consent.setChecked(True)
-            self.assertTrue(dlg.send.isEnabled())
-            with patch.object(github, "publish", return_value=github.WEB + "/pull/2") as send:
-                dlg.send.click()
-                finish()
-                send.assert_called_once()
-                self.assertEqual(send.call_args.args[1], key)
-                self.assertTrue(dlg.link.endswith("/pull/2"))
-            dlg.reject()
-            self.app.processEvents()
+        dlg = GitHubDialog(None, self.root)
+        self.assertEqual(dlg.mode, "public")
+        self.assertTrue(dlg.training_send.isHidden())
+        dlg.training_button.click()
+        finish()
+        self.assertIsNone(dlg.training_plan)
+        self.assertFalse(dlg.training_send.isEnabled())
+        dlg.reject()
+        self.add_run()
+        gcode = (
+            b"G90\nM83\n;CHANGE_LAYER\n;Z_HEIGHT:0.2\n;LAYER_HEIGHT:0.2\n"
+            b";FEATURE: Outer wall\n;LINE_WIDTH:0.45\nG0 X1 Y1 Z0.2\n"
+            b"G1 X11 Y1 E0.5 F1200\nG1 X11 Y11 E0.5 F1200\n"
+        )
+        digest = self.store.put(BytesIO(gcode))
+        with self.store.db as db:
+            db.execute("UPDATE plates SET package=?, toolpath=?", (digest, sha256(gcode).hexdigest()))
+            db.execute("UPDATE archives SET package=?", (digest,))
+        self.store.observe(
+            "fixture",
+            2,
+            "human",
+            "manual",
+            "visibly_complete",
+            evidence={"confirmed_without_video": True},
+        )
+        key = rid(next(iter(local_rows(self.store))))
+        dlg = GitHubDialog(None, self.root, key)
+        dlg.training_button.click()
+        finish()
+        self.assertIsInstance(dlg.training_plan, training.Plan, dlg.notice.text())
+        self.assertIn('"target": 0', dlg.viewer.toPlainText())
+        self.assertNotIn("G1 X11", dlg.viewer.toPlainText())
+        self.assertFalse(dlg.training_send.isEnabled())
+        with patch.object(github, "account", return_value=("fixture", 1)):
+            dlg.signin.click()
+            finish()
+        self.assertFalse(dlg.training_send.isEnabled())
+        dlg.training_rights.setChecked(True)
+        self.assertFalse(dlg.training_send.isEnabled())
+        dlg.training_permission.setChecked(True)
+        self.assertTrue(dlg.training_send.isEnabled())
+        with patch.object(training, "publish", return_value=github.WEB + "/pull/2") as send:
+            dlg.training_send.click()
+            finish()
+            send.assert_called_once()
+            self.assertEqual(send.call_args.args[1], key)
+            self.assertEqual(send.call_args.kwargs, {"consent": True})
+            self.assertTrue(dlg.training_link.endswith("/pull/2"))
+        dlg.reject()
+        self.app.processEvents()
 
     def test_executable_relative_root_and_single_instance(self):
         from a1risk.portable import default_root, single_instance

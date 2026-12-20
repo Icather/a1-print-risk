@@ -1,12 +1,16 @@
-name: Public dataset
+name: Dataset boundary
 on:
-  pull_request:
-    paths:
-      - 'dataset/contributions/**'
+  # Keep the workflow and validator on the trusted base. Check every PR so
+  # path-filter truncation cannot bypass the dataset boundary.
+  pull_request_target:
+    types: [opened, synchronize, reopened]
+  push:
+    branches: [main]
 permissions:
   contents: read
 jobs:
   signed-data:
+    if: github.event_name == 'pull_request_target'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -18,13 +22,31 @@ jobs:
         with:
           python-version: '3.13'
       - run: python -m pip install "cryptography>=41"
-      - uses: actions/checkout@v7
-        with:
-          ref: ${{ github.sha }}
-          path: .candidate
-          fetch-depth: 2
-          persist-credentials: false
-      - name: Check the single added blob with the base branch validator
+      - name: Fetch candidate Git objects without a working-tree checkout
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
-        run: python -m a1risk.public_data review "$BASE_SHA" .candidate
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          git init --bare .candidate
+          git -C .candidate fetch --depth=2 --no-tags "https://github.com/${GITHUB_REPOSITORY}.git" "refs/pull/${PR_NUMBER}/merge"
+          git -C .candidate update-ref HEAD FETCH_HEAD
+          test "$(git -C .candidate rev-parse HEAD^1)" = "$BASE_SHA"
+          test "$(git -C .candidate rev-parse HEAD^2)" = "$HEAD_SHA"
+      - name: Check dataset boundary with the base branch validator
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: python -m a1risk.dataset_checks review "$BASE_SHA" .candidate
+  main-statistics:
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.13'
+      - run: python -m pip install "cryptography>=41"
+      - run: python -m a1risk.dataset_checks check

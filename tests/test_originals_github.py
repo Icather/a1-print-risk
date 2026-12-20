@@ -27,7 +27,8 @@ def mock_verify(raw):
 
 
 class GitHub:
-    def __init__(self, login="tester"):
+    def __init__(self, login="tester", channel="originals", batch=BATCH):
+        self.channel, self.batch = channel, batch
         self.identity = (login, 1234)
         self.up = "/repos/" + github.REPO
         self.mine = "/repos/" + login + "/" + github.NAME
@@ -37,7 +38,7 @@ class GitHub:
         self.entries = []
         self.fork = {"fork": True, "source": {"id": github.UPSTREAM_ID}, "private": False, "owner": {"login": login}}
         self.extra_changes = []
-        self.prefix = "dataset/originals/" + BATCH + "/"
+        self.prefix = f"dataset/{channel}/{batch}/"
         self.signer = {"name": login, "email": f"1234+{login}@users.noreply.github.com"}
 
     def __call__(self, method, path, payload=None):
@@ -57,7 +58,7 @@ class GitHub:
             raise github.ApiError(404)
         if path == self.up + "/git/commits/" + BASE:
             return {"tree": {"sha": BASE_TREE}}
-        if path.startswith(self.mine + "/git/ref/heads/a1-originals-"):
+        if path.startswith(self.mine + f"/git/ref/heads/a1-{self.channel}-"):
             if self.branch:
                 return {"object": {"sha": COMMIT}}
             raise github.ApiError(404)
@@ -82,7 +83,7 @@ class GitHub:
             return {"sha": COMMIT}
         if path == self.mine + "/git/refs":
             assert payload["sha"] == COMMIT
-            assert payload["ref"] == "refs/heads/a1-originals-" + BATCH[:24]
+            assert payload["ref"] == f"refs/heads/a1-{self.channel}-" + self.batch[:24]
             assert not self.branch
             self.branch = payload["ref"].removeprefix("refs/heads/")
             return {"ref": payload["ref"]}
@@ -101,8 +102,8 @@ class GitHub:
             tree = path.rsplit("/", 1)[1]
             nodes = {
                 NEW_TREE: [{"path": "dataset", "type": "tree", "mode": "040000", "sha": DATASET_TREE}],
-                DATASET_TREE: [{"path": "originals", "type": "tree", "mode": "040000", "sha": ORIGINALS_TREE}],
-                ORIGINALS_TREE: [{"path": BATCH, "type": "tree", "mode": "040000", "sha": BATCH_TREE}],
+                DATASET_TREE: [{"path": self.channel, "type": "tree", "mode": "040000", "sha": ORIGINALS_TREE}],
+                ORIGINALS_TREE: [{"path": self.batch, "type": "tree", "mode": "040000", "sha": BATCH_TREE}],
                 BATCH_TREE: [dict(entry, path=entry["path"].removeprefix(self.prefix)) for entry in self.entries],
             }[tree]
             return {"tree": nodes, "truncated": False}

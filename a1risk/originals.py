@@ -114,6 +114,7 @@ def preview(store, selected=None):
                   for f in json.loads(timeline[0])] if timeline else []
         item = {k: row[k] for k in ("started", "ended", "state", "plate", "toolpath", "origin", "label")}
         item.update(id=rid(row), sample=row["sample"], revision=row["rev"],
+                    training_eligible=c.review_group(row, c.candidate(row)[0]) == "ready",
                     package=sliced and sliced[0], model=model and model[0],
                     features=json.loads(row["features"] or "null"), layer_events=events,
                     frame_timing=timing, evidence=evidence,
@@ -145,13 +146,16 @@ def preview(store, selected=None):
     return Plan(summary, batch, index, tuple(files.values()))
 
 
-def aad(batch, number):
-    return c.canonical([FORMAT, RECIPIENT, batch, number])
+TRAINING = "a1-training/1"
+
+def aad(batch, number, kind=FORMAT):
+    return c.canonical([kind, RECIPIENT, batch, number])
 
 
 class _Sink:
     """Write a non-seekable ZIP directly into authenticated chunks, never a plaintext temp file."""
-    def __init__(self, dest, batch, secret):
+    def __init__(self, dest, batch, secret, kind=FORMAT):
+        self.kind = kind
         self.dest, self.batch, self.cipher = dest, batch, AESGCM(secret)
         self.buf, self.parts = bytearray(), []
 
@@ -167,7 +171,7 @@ class _Sink:
             raise ValueError("超过分块上限，请按单盘上传")
         name = f"{number:06}.bin"
         data = self.cipher.encrypt(number.to_bytes(12, "big"), bytes(self.buf[:CHUNK]),
-                                   aad(self.batch, number))
+                                   aad(self.batch, number, self.kind))
         del self.buf[:CHUNK]
         (self.dest / name).write_bytes(data)
         self.parts.append({"name": name, "size": len(data), "sha256": hashlib.sha256(data).hexdigest()})
@@ -176,12 +180,14 @@ class _Sink:
         pass
 
 
-def _seal(store, plan, dest):
+def _seal(store, plan, dest, *, kind=FORMAT):
+    if kind not in (FORMAT, TRAINING) or (kind == TRAINING and plan.files):
+        raise ValueError("训练包禁止携带原件")
     secret = AESGCM.generate_key(bit_length=256)
     wrapped = serialization.load_der_public_key(PUBLIC_DER).encrypt(secret, OAEP)
-    sink = _Sink(dest, plan.batch, secret)
+    sink = _Sink(dest, plan.batch, secret, kind)
     with zipfile.ZipFile(sink, "w") as archive:
-        archive.writestr("打印记录.json", plan.index)
+        archive.writestr("训练表.json" if kind == TRAINING else "打印记录.json", plan.index)
         for digest, ext, size in plan.files:
             checked = hashlib.sha256()
             with store.object_path(digest).open("rb") as src, archive.open(f"{digest}.{ext}", "w") as out:
@@ -192,19 +198,19 @@ def _seal(store, plan, dest):
                     raise ValueError("原件内容已变更或损坏，请重新核对")
     if sink.buf:
         sink.emit()
-    manifest = dict(format=FORMAT, recipient=RECIPIENT, author=c.author(store), batch=plan.batch,
+    manifest = dict(format=kind, recipient=RECIPIENT, author=c.author(store), batch=plan.batch,
                     wrapped=wrapped.hex(), parts=sink.parts)
     manifest["signature"] = c.key(store).sign(c.canonical(manifest)).hex()
     (dest / "manifest.json").write_bytes(c.canonical(manifest))
 
 
-def verify_manifest(raw):
+def verify_manifest(raw, *, kind=FORMAT):
     if len(raw) > 128 * 1024:
         raise ValueError("清单过大")
     try:
         m = json.loads(raw)
         if (set(m) != {"format", "recipient", "author", "batch", "wrapped", "parts", "signature"}
-                or m["format"] != FORMAT or m["recipient"] != RECIPIENT or not c.HEX.fullmatch(m["batch"])
+                or m["format"] != kind or kind not in (FORMAT, TRAINING) or m["recipient"] != RECIPIENT or not c.HEX.fullmatch(m["batch"])
                 or not c.HEX.fullmatch(m["author"]) or len(bytes.fromhex(m["wrapped"])) != 384
                 or not isinstance(m["parts"], list) or not 0 < len(m["parts"]) <= MAX_PARTS):
             raise ValueError("清单格式或接收公钥错误")

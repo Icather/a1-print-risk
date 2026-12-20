@@ -78,37 +78,29 @@ class PublicDataTests(unittest.TestCase):
         self.packet = github.preview(self.store)
         self.api = GitHub()
 
-    def test_fork_retries_at_each_remote_write_and_does_not_resubmit(self):
-        for stop in ("/forks", "/git/refs", "/contents/", "/pulls"):
-            api = GitHub()
+    def test_public_rows_refused_before_network(self):
+        with self.assertRaises(ValueError):
+            github.submit(self.packet, self.api.identity, self.api)
+        with self.assertRaises(ValueError):
+            github.publish(self.store, None, self.packet, self.api.identity, self.api)
+        with self.assertRaises(ValueError):
+            public_data.require_withdrawal(self.packet)
+        self.assertFalse(self.api.writes)
 
-            def disconnect(method, path, payload=None, api=api, stop=stop):
-                result = api(method, path, payload)
-                if method != "GET" and stop in path:
-                    raise TimeoutError()
-                return result
-
-            with self.assertRaises(TimeoutError):
-                github.submit(self.packet, api.identity, disconnect)
-            with patch("a1risk.github.time.sleep"):
-                self.assertTrue(github.submit(self.packet, api.identity, api).endswith("/pull/42"))
-            self.assertEqual(api.packet, self.packet)
-            self.assertEqual(len(api.writes), 4)
-            self.assertTrue(api.writes[2][2]["author"]["email"].endswith("@users.noreply.github.com"))
-            self.assertEqual(api.writes[-1][2]["head"], "tester:" + api.branch)
-            github.submit(self.packet, api.identity, api)
-            self.assertEqual(len(api.writes), 4)
-
-    def test_owner_never_writes_main_and_receipt_tracks_withdrawal(self):
+    def test_owner_legacy_withdrawal_only(self):
         api = GitHub("Icather")
-        github.publish(self.store, None, self.packet, api.identity, api)
+        from a1risk.github import ENDPOINT
+        r = self.packet["records"][0]
+        self.store.db.execute("INSERT INTO deliveries VALUES(?,?,?,?)", (ENDPOINT, r["sample"], 1, "ok"))
+        self.store.db.commit()
+        exclude(self.store, "private-address", 1, True)
+        removed = github.preview(self.store)
+        self.assertIsNone(removed["records"][0]["data"])
+        public_data.require_withdrawal(removed)
+        github.publish(self.store, None, removed, api.identity, api)
         self.assertEqual(len(api.writes), 3)
         self.assertEqual(api.writes[-1][2]["head"], api.branch)
         self.assertIsNone(github.preview(self.store))
-        exclude(self.store, "private-address", 1, True)
-        row = github.preview(self.store)["records"][0]
-        self.assertIsNone(row["data"])
-        self.assertEqual(row["rev"], 2)
 
     def test_no_private_tombstone_or_unreviewed_rows(self):
         self.fixture.add_attempt(2, "d")
@@ -142,8 +134,8 @@ class PublicDataTests(unittest.TestCase):
         path, raw = public_data.encode(self.packet)
         self.assertNotIn(b"private", raw)
         prompt = github.instructions(self.packet)
-        self.assertIn(path, prompt)
-        self.assertTrue(prompt.endswith(raw.decode()))
+        self.assertNotIn(path, prompt)
+        self.assertNotIn(raw.decode(), prompt)
         self.assertNotIn(raw.decode(), github.instructions())
         for wrong in (raw + b"\n", raw.replace(b'"target":0', b'"target":1')):
             with self.assertRaises(ValueError):
@@ -161,7 +153,7 @@ class PublicDataTests(unittest.TestCase):
             self.fixture.mark(run=i)
         batch = github.preview(self.store)
         prompt = github.instructions(batch)
-        self.assertIn(".a1data", prompt)
+        self.assertNotIn(".a1data", prompt)
         self.assertNotIn(batch["signature"], prompt)
 
     def test_review_from_git_and_latest_revision_export(self):

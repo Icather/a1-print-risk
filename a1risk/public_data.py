@@ -100,6 +100,11 @@ def review(base, candidate):
     return decode(path.decode(), git("cat-file", "blob", sha))
 
 
+def require_withdrawal(packet):
+    if any(r["data"] is not None for r in packet["records"]):
+        raise ValueError("已停止公开逐盘数据，仅接收历史撤回，请使用加密训练表")
+
+
 def main():
     parser = argparse.ArgumentParser(description="公开样本库校验与训练数据导出")
     commands = parser.add_subparsers(dest="command", required=True)
@@ -120,6 +125,7 @@ def main():
             raise ValueError("签名包超过 2 MiB")
         obj = json.loads(raw)
         path, data = encode(obj)
+        require_withdrawal(obj)
         if data != raw:
             raise ValueError("需要套件原始签名文件")
         collect(root, addition=obj)
@@ -132,6 +138,8 @@ def main():
         print(path)
         return
     addition = review(args.base, args.candidate) if args.command == "review" else None
+    if addition is not None:
+        require_withdrawal(addition)
     print("已校验样本版本数", collect(root, addition, getattr(args, "output", None)))
 
 

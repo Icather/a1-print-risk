@@ -327,6 +327,15 @@ def validate_data(data, version=FORMAT):
         or (isinstance(recording, str) and HEX.fullmatch(recording))
     )
     f = data["features"]
+    validate_features(f)
+    if "annotation" in data:
+        check(data["origin"] == "human")
+        note = validate_annotation(data["annotation"], f["layer_count"], bool(recording))
+        if data["target"]:
+            check(data["reason"] == (note["issues"] or ["other"])[0])
+
+
+def validate_features(f):
     check(
         isinstance(f, dict)
         and f.get("printer_model") == "Bambu Lab A1"
@@ -341,11 +350,6 @@ def validate_data(data, version=FORMAT):
         low, high = NUMBERS[k]
         check(type(f[k]) in (int, float) and low <= f[k] <= high)
     check(int(f["layer_count"]) == f["layer_count"])
-    if "annotation" in data:
-        check(data["origin"] == "human")
-        note = validate_annotation(data["annotation"], f["layer_count"], bool(recording))
-        if data["target"]:
-            check(data["reason"] == (note["issues"] or ["other"])[0])
     check(type(f.get("support_used", False)) is bool)
     materials = f.get("materials", [])
     check(

@@ -370,7 +370,7 @@ class Dashboard(BaseHTTPRequestHandler):
             "/app.js?v=0.8.3": ("app.js", "text/javascript"),
             "/app.js?v=0.8.7": ("app.js", "text/javascript"),
             "/app.js?v=0.8.9": ("app.js", "text/javascript"),
-            "/app.js?v=0.8.11": ("app.js", "text/javascript"),
+            "/app.js?v=0.9.0": ("app.js", "text/javascript"),
             "/app.css": ("app.css", "text/css"),
         }
         if self.path not in assets or self.headers.get("Host") != self.server.hostport:

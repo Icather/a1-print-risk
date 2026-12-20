@@ -336,7 +336,7 @@ class Window(QMainWindow):
         for title, desc in [
             ("01    本地采集", "归档切片与录像，保存在你的数据目录。"),
             ("02    看图复核", "查看五帧延时画面，确认成品外观或炸单原因。"),
-            ("03    自选贡献", "预览参数和标签，再决定是否保存贡献包或发送。"),
+            ("03    自选贡献", "单独授权加密训练表或原件，公开层只发汇总。"),
         ]:
             tile = card(row, margin=17, stretch=1)
             label(tile, title, "accent")
@@ -350,7 +350,7 @@ class Window(QMainWindow):
         main.addLayout(intro)
         label(intro, "结果标注", "title")
         self.count = label(intro, "", "muted", stretch=1)
-        button(intro, "预览贡献", self.share, "primary")
+        button(intro, "私下交换", self.share, "primary")
         row = layout(horizontal=True, gap=14)
         main.addLayout(row, 1)
         left = card(row, margin=11)
@@ -574,7 +574,7 @@ class Window(QMainWindow):
         if wait:
             self.busy = False
             self.centralWidget().setEnabled(True)
-            self.status.setText("本地处理  ·  原始切片与录像留在本机")
+            self.status.setText("本地处理  ·  原件需另行授权 · 录像留在本机")
         if error and action != "frames":
             self.warning.setText(error)
             self.warning.show()
@@ -616,7 +616,7 @@ class Window(QMainWindow):
             self.calibration_dialog.render(cal)
         if not self.busy:
             self.centralWidget().setEnabled(True)
-            self.status.setText("本地处理  ·  原始切片与录像留在本机")
+            self.status.setText("本地处理  ·  原件需另行授权 · 录像留在本机")
         rec, records = info["recorder"], info["records"]
         running = rec["running"]
         interval = 4000 if running and rec.get("stage") in ("printing", "collecting") else 15000
@@ -1129,7 +1129,7 @@ class Window(QMainWindow):
         )
         url = dlg.field("接收端地址（仅远程 HTTPS 或本机回环）", info["auto"])
         model = dlg.field("本机 Ollama 视觉模型（留空关闭）", info["model"])
-        auto = dlg.toggle("每分钟自动发送已复核样本、更正和撤回", bool(info["auto"]))
+        auto = dlg.toggle("仅向指定接收端每分钟自动发送已复核样本、更正和撤回", bool(info["auto"]))
         vision = dlg.toggle("同时发送视觉模型候选标签", info["vision"])
         dlg.note(
             "首次同步包括已符合条件的历史样本。关闭同步不会撤回已送达的数据。排除记录并再次提交可以撤回。"
@@ -1151,9 +1151,9 @@ class Window(QMainWindow):
             self.dispatch("auto", params, lambda _: self.refresh(), "正在保存设置…")
 
     def share(self):
-        dlg = Form(self, "选择贡献范围")
+        dlg = Form(self, "私下交换逐盘明文数据")
         dlg.note(
-            "只分享筛选后的参数、结果、失败原因、签名公钥和分组摘要。文件名、打印机地址、切片原件和录像留在本机。"
+            "仅交给可信接收方，请勿公开。分享筛选后的参数、结果、失败原因、签名公钥和分组摘要。文件名、打印机地址、切片原件和录像留在本机。"
         )
         single = dlg.toggle("只处理当前选中记录", False)
         single.setEnabled(bool(self.row))

@@ -184,7 +184,7 @@ function settings(){
 }
 function share(){
   const b=modal("选择贡献范围");
-  tag(b,"p","只分享切片参数、结果、失败原因、签名公钥和分组去重标识。文件名、设备地址、原始切片与录像留在本机。");
+  tag(b,"p","明文仅供私下交换，请勿公开。包含切片参数、结果、失败原因、签名公钥和分组去重标识。文件名、设备地址、原始切片与录像留在本机。");
   const url=field("接收端地址（留空则保存离线包）",info.auto);
   const vision=field("包含视觉候选，供单独评估",false,"checkbox");
   const single=field("只处理当前选中记录",false,"checkbox");
