@@ -42,7 +42,8 @@ class AggregateTests(unittest.TestCase):
         records[0]["features"]["materials"] = ["PLA", "PLA-CF"]
         records[-1]["features"]["materials"] = ["ASA"]
         path = self.publish(records)
-        self.assertEqual(path.relative_to(self.root).as_posix(), "dataset/statistics/000001.json")
+        # Windows TEMP can use an 8.3 alias while publish() returns a resolved path.
+        self.assertEqual(path.relative_to(self.root.resolve()).as_posix(), "dataset/statistics/000001.json")
         raw = path.read_bytes()
         data = aggregate.decode_public(raw)
         self.assertEqual(set(data), {"format", "rows"})
