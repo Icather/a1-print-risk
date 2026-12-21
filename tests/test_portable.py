@@ -259,6 +259,48 @@ class PortableTests(unittest.TestCase):
         index.write_text(json.dumps(row) + "\n", encoding="utf8")
         self.assertIsNone(recording.latest_preview(self.root, live, pixels=True))
 
+    def test_release_space_from_main_and_fleet(self):
+        from PySide6.QtCore import QTimer
+        from PySide6.QtWidgets import QPushButton
+        from a1risk.portable import Window
+
+        window = Window(self.root)
+        self.addCleanup(window.tray.hide)
+        self.addCleanup(window.deleteLater)
+        window.show()
+        self.wait_idle(window)
+
+        def find(parent, text):
+            return next(b for b in parent.findChildren(QPushButton) if b.text() == text and b.isVisible())
+
+        fleet = find(window, "多机管理")
+        release = find(window, "释放空间")
+        self.assertGreater(release.x(), fleet.x())
+        with patch("a1risk.portable.clean_videos") as clean, patch(
+            "a1risk.desktop.discover", return_value={
+                "fleet": [(self.root, "test", False, "ready", "", "", "")],
+                "running": False, "host": "", "error": "", "choices": [],
+            },
+        ):
+            release.click()
+            clean.assert_called_once_with(self.root, window)
+            self.wait_idle(window)
+            parents = []
+
+            def in_fleet():
+                dlg = self.app.activeModalWidget()
+                try:
+                    parents.append(dlg)
+                    find(dlg, "释放空间").click()
+                finally:
+                    dlg.reject()
+
+            QTimer.singleShot(80, in_fleet)
+            fleet.click()
+            self.wait_idle(window)
+            self.assertEqual(clean.call_count, 2)
+            clean.assert_called_with(self.root, parents[0])
+
     def test_native_review_filter_and_exclusion(self):
         from PySide6.QtCore import QTimer
         from PySide6.QtWidgets import QPushButton

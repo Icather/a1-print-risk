@@ -120,8 +120,14 @@ def features(raw):
 
 def local_rows(store, *, calibrations=None, live=None):
     # Identical evidence and a unique selected plate are required when linking labels.
-    rows = store.db.execute("""
+    # The fleet summary also opens databases from older clients in read-only mode.
+    release_flag = "0"
+    if store.db.execute("SELECT 1 FROM sqlite_master WHERE name='released_videos'").fetchone():
+        release_flag = """EXISTS(SELECT 1 FROM released_videos v
+                          WHERE (v.source,v.run,v.video)=(r.source,r.run,r.video))"""
+    rows = store.db.execute(f"""
         SELECT r.source,r.run,r.state,r.started,r.ended,r.video,r.chosen_plate,
+               {release_flag} AS released,
                p.plate,p.toolpath,p.features,o.id AS observation,o.origin,o.label,o.evidence,
                o.video AS reviewed_video,x.excluded,x.sample,x.rev
         FROM runs r LEFT JOIN archives a USING(source,archive)

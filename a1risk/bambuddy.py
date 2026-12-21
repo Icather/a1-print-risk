@@ -59,7 +59,7 @@ def sync_archive(store, client, source, archive_id, refresh):
 def sync_video(store, client, source, row, refresh):
     run, archive = row["id"], row.get("archive_id")
     ref = row.get("timelapse_path")
-    if archive is None or not ref:
+    if archive is None or not ref or (not refresh and store.released(source, run)):
         return
     current = store.db.execute("SELECT video,video_ref FROM runs WHERE source=? AND run=?",
                                (source, run)).fetchone()
@@ -70,6 +70,7 @@ def sync_video(store, client, source, row, refresh):
             store.db.execute("UPDATE runs SET video=NULL,video_ref=? WHERE source=? AND run=?", (ref, source, run))
     video = client.blob(store, f"archives/{archive}/runs/{run}/timelapse")
     with store.db:
+        store.db.execute("DELETE FROM released_videos WHERE source=? AND run=? AND video=?", (source, run, video))
         store.db.execute("UPDATE runs SET video=?,video_ref=? WHERE source=? AND run=?", (video, ref, source, run))
 
 

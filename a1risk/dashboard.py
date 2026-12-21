@@ -55,6 +55,7 @@ def rid(row):
 
 
 def public_row(row):
+    released = bool(row["released"]) if "released" in row.keys() else False
     payload, status = candidate(row)
     raw = json.loads(row["features"] or "{}")
     evidence = json.loads(row["evidence"] or "null")
@@ -71,9 +72,10 @@ def public_row(row):
         "grams": raw.get("estimated_grams"),
         "duration": raw.get("estimated_seconds"),
         "material": raw.get("plate_filaments") or raw.get("filament_type"),
-        "video": bool(row["video"]),
+        "video": bool(row["video"]) and not released,
+        "video_released": released,
         "confirmed_without_video": bool(
-            not row["video"] and current and evidence.get("confirmed_without_video") is True
+            (not row["video"] or released) and current and evidence.get("confirmed_without_video") is True
         ),
         "has_slice": bool(row["toolpath"]),
         "status": status,
@@ -91,7 +93,7 @@ def public_row(row):
         "rev": row["rev"] or 0,
         "observation": row["observation"],
         "version": hashlib.sha256(
-            canonical([row["toolpath"], row["video"], row["observation"], row["state"]])
+            canonical([row["toolpath"], row["video"], row["observation"], row["state"], released])
         ).hexdigest(),
     }
 
@@ -274,7 +276,7 @@ def api(store, action, data, *, desktop_preview=False):
         if row is None:
             raise ValueError("记录已变化，请刷新列表")
         if action == "frames":
-            if not row["video"]:
+            if not row["video"] or row["released"]:
                 return {"frames": []}
             path = store.object_path(row["video"])
             frames = [
@@ -302,7 +304,7 @@ def api(store, action, data, *, desktop_preview=False):
                     if data.get("annotation") is None:
                         raise ValueError("手动输入的问题类型需要随标注保存")
                     evidence["custom_issue"] = custom_issue(data["custom_issue"])
-                if not row["video"] and label != "unknown":
+                if (not row["video"] or row["released"]) and label != "unknown":
                     if data.get("confirmed_without_video") is not True:
                         raise ValueError("此单没有录像，请亲自核对并确认反馈准确")
                     evidence["confirmed_without_video"] = True
@@ -310,6 +312,10 @@ def api(store, action, data, *, desktop_preview=False):
                     if label == "unknown":
                         raise ValueError("无法判断时请先清除标注")
                     from .timelapse import playback_map
+                    if row["released"]:
+                        prior = public_row(row)["annotation"] or {}
+                        if data["annotation"].get("regions") != prior.get("regions", []):
+                            raise ValueError("录像已清理，不能修改原画面笔迹")
                     frames = playback_map(store, row)[0] if row["video"] else []
                     note = validate_annotation(
                         data["annotation"], public_row(row)["layers"], bool(row["video"]),
@@ -370,7 +376,7 @@ class Dashboard(BaseHTTPRequestHandler):
             "/app.js?v=0.8.3": ("app.js", "text/javascript"),
             "/app.js?v=0.8.7": ("app.js", "text/javascript"),
             "/app.js?v=0.8.9": ("app.js", "text/javascript"),
-            "/app.js?v=0.9.0": ("app.js", "text/javascript"),
+            "/app.js?v=0.9.2": ("app.js", "text/javascript"),
             "/app.css": ("app.css", "text/css"),
         }
         if self.path not in assets or self.headers.get("Host") != self.server.hostport:

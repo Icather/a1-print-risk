@@ -72,7 +72,7 @@ function render() {
     const b=button($("jobs"),"",()=>{selected=row;render();},"job"+(row===selected?" on":""));
     tag(b,"span",row.excluded?"已排除":row.status,"tag"+(row.review_group==="ready"?" good":""));
     tag(b,"strong",time(row.day)); tag(b,"p",printName(row));
-    tag(b,"p",(stateNames[row.state]||row.state)+" · "+(row.video?"已归档录像":row.capture?.text||(row.state==="printing"?"尚未归档":"暂无录像")));
+    tag(b,"p",(stateNames[row.state]||row.state)+" · "+(row.video_released?"录像已清理":row.video?"已归档录像":row.capture?.text||(row.state==="printing"?"尚未归档":"暂无录像")));
   }
   $("none").hidden=!!selected; $("detail").hidden=!selected;
   $("none").querySelector("h2").textContent=info.records.length?"此筛选下暂无记录":"这里还没有打印记录";
@@ -99,7 +99,7 @@ function render() {
 async function loadFrames(r){
   const id=loaded=r.id+r.version+(r.capture?.text||"");
   $("thumbs").replaceChildren(); $("photo").hidden=true; $("empty").hidden=false;
-  $("empty").textContent=r.video?"正在读取本机录像…":r.capture?.text||(r.state==="printing"?"本盘尚未归档 · 暂无跟拍状态":"暂无录像，可根据现场结果复核");
+  $("empty").textContent=r.video_released?"本地录像已清理，打印记录和标注仍保留。":r.video?"正在读取本机录像…":r.capture?.text||(r.state==="printing"?"本盘尚未归档 · 暂无跟拍状态":"暂无录像，可根据现场结果复核");
   if(!r.video) return;
   try {
     const res=await api("frames",{id:r.id});

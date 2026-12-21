@@ -231,6 +231,9 @@ def manage(window):
     rename_btn = button(controls, "重命名", rename)
     stream_btn = button(controls, "开启串流", toggle_stream, "good")
     controls.addStretch()
+    button(controls, "释放空间", lambda: window.clean_recordings(dlg), "good").setToolTip(
+        "查看所有设备的本地录像，选择并确认后才会删除"
+    )
     dlg.note("添加另一台打印机")
     host = QLineEdit()
     host.setPlaceholderText("填写新 A1 的局域网 IPv4 地址，打开对应窗口后再输入访问码")

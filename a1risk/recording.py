@@ -211,7 +211,7 @@ def archive(store, state):
     """Remux the original JPEGs without re-encoding, interpolation or B frames."""
     folder = staging(store.root, state)
     index = folder / "帧索引.jsonl"
-    if not index.is_file() or state.get("video"):
+    if not index.is_file() or state.get("video") or store.released(state["source"], state["run"]):
         return False
     import av
 

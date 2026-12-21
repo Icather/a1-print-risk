@@ -17,7 +17,7 @@ def clip_for_row(store, params):
     from .dashboard import api, local_rows, public_row, rid
 
     row = next((r for r in local_rows(store) if rid(r) == params["id"]), None)
-    if not row or not row["video"] or public_row(row)["version"] != params["version"]:
+    if not row or not row["video"] or row["released"] or public_row(row)["version"] != params["version"]:
         raise ValueError("录像已变化，请刷新后重新选择。")
     path = store.object_path(row["video"])
     if not path.is_file():

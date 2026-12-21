@@ -113,6 +113,7 @@ class Review(QDialog):
         self.layers = row["layers"] or max(
             (f.get("total") or 0 for f in self.mapped), default=0
         )
+        self.released = row.get("video_released", False)
         self.video = row["video"]
         self.issues = list(note.get("issues", [row["reason"]] if row["reason"] else []))
         self.values = None
@@ -398,7 +399,7 @@ class Review(QDialog):
             note["issues"] = ["other"]
         try:
             validate_annotation(
-                note, self.layers, self.video, frame_count=len(self.mapped)
+                dict(note, regions=[]) if self.released else note, self.layers, self.video, frame_count=len(self.mapped)
             )
         except ValueError as exc:
             self.hint.setText(str(exc))

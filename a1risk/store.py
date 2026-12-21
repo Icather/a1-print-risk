@@ -24,6 +24,11 @@ CREATE TABLE IF NOT EXISTS runs (
     upstream_verdict TEXT, failure_reason TEXT, video TEXT, video_ref TEXT,
     PRIMARY KEY (source, run)
 );
+CREATE TABLE IF NOT EXISTS released_videos (
+    source TEXT NOT NULL, run INTEGER NOT NULL, video TEXT NOT NULL, bytes INTEGER NOT NULL,
+    released_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY(source,run,video)
+);
 CREATE TABLE IF NOT EXISTS camera_timelines (
     source TEXT NOT NULL, run INTEGER NOT NULL, video TEXT NOT NULL, frames TEXT NOT NULL,
     PRIMARY KEY(source,run,video),
@@ -79,6 +84,10 @@ class Store:
         if old.is_file():
             return old
         return self.objects / digest[:2] / digest
+
+    def released(self, source, run):
+        return bool(self.db.execute("""SELECT 1 FROM runs JOIN released_videos USING(source,run,video)
+            WHERE source=? AND run=?""", (source, run)).fetchone())
 
     def put(self, stream, expected_length=None, *, recording=False):
         digest = hashlib.sha256()
@@ -142,7 +151,7 @@ class Store:
                 raise ValueError("未找到这一次打印记录")
             if origin == "vision" and not video:
                 raise ValueError("视觉判断需要提供运行录像的 SHA-256")
-            if not row["video"] and label != "unknown" and not (
+            if (not row["video"] or self.released(source, run)) and label != "unknown" and not (
                 origin == "human" and isinstance(evidence, dict)
                 and evidence.get("confirmed_without_video") is True
             ):
@@ -195,7 +204,7 @@ class Store:
             "indexed_packages": "SELECT COUNT(DISTINCT package) FROM plates",
             "indexed_plates": "SELECT COUNT(*) FROM plates",
             "runs": "SELECT COUNT(*) FROM runs",
-            "runs_with_video": "SELECT COUNT(*) FROM runs WHERE video IS NOT NULL",
+            "runs_with_video": "SELECT COUNT(*) FROM runs r WHERE video IS NOT NULL AND NOT EXISTS (SELECT 1 FROM released_videos v WHERE (v.source,v.run,v.video)=(r.source,r.run,r.video))",
             "runs_with_indexed_package": """SELECT COUNT(*) FROM runs JOIN archives USING (source,archive)
                                              WHERE parse_error IS NULL""",
             "unreadable_archives": "SELECT COUNT(*) FROM archives WHERE parse_error IS NOT NULL",

@@ -131,7 +131,7 @@ def execute(args):
                 raise ValueError("未找到这一次打印记录")
             obs = store.db.execute("""SELECT origin,method,label,video,evidence,recorded_at FROM observations
                 WHERE source=? AND run=? ORDER BY id""", (args.source, args.run))
-            emit({**dict(row), "video_file": str(store.object_path(row["video"]).resolve()) if row["video"] else None,
+            emit({**dict(row), "video_file": str(store.object_path(row["video"]).resolve()) if row["video"] and not store.released(args.source, args.run) else None,
                   "observations": [{**dict(o), "evidence": json.loads(o["evidence"])} for o in obs]})
         elif args.command == "review":
             store.observe(args.source, args.run, "human", "manual-v1", args.label,

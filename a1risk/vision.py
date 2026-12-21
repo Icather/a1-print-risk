@@ -90,6 +90,7 @@ def verdict(evidence, machine_state):
 def analyze(store, source, detector):
     rows = store.db.execute("""
         SELECT run,video,state FROM runs r WHERE source=? AND video IS NOT NULL
+          AND NOT EXISTS (SELECT 1 FROM released_videos v WHERE (v.source,v.run,v.video)=(r.source,r.run,r.video))
           AND lower(state) IN ('completed','failed','cancelled','aborted')
           AND NOT EXISTS (SELECT 1 FROM observations o WHERE o.source=r.source AND o.run=r.run
               AND o.origin='vision' AND o.video=r.video AND o.method=(? || '/' || lower(r.state)))

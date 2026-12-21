@@ -163,6 +163,8 @@ def match_video(store, ftp, state):
     if len(fresh) != 1 or fresh != state.get("pending_video"):
         state["pending_video"] = fresh
         return
+    if store.released(state["source"], state["run"]):
+        return
     path, size = next(iter(fresh.items()))
     digest = ftp.blob(store, path, size)
     if ftp.timelapses().get(path) != size:

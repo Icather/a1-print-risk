@@ -54,6 +54,7 @@ from .layer_ui import LayerHistory
 from .prediction_ui import Prediction
 from .replay_ui import Replay, clip_for_row
 from .store import open_store
+from .video_cleanup_ui import clean_videos
 
 NAME = "a1炸单检测套件"
 LABELS = {
@@ -230,7 +231,10 @@ class Window(QMainWindow):
             "仅控制当前设备。关闭时停止记录、切片监听和后续自动同步，不影响打印。"
         )
         button(top, "拓竹账号", lambda: Account(self).exec(), "link")
-        button(top, "多机管理", lambda: manage(self))
+        button(top, "多机管理", self.show_fleet)
+        button(top, "释放空间", self.clean_recordings, "good").setToolTip(
+            "管理所有设备的本地录像，选择并确认后才会删除"
+        )
         button(top, "GitHub 贡献", self.github, "primary")
         body = layout(gap=12)
         body.setContentsMargins(24, 15, 24, 10)
@@ -271,7 +275,7 @@ class Window(QMainWindow):
     def update_identity(self):
         self.alias = desktop.profile_alias(self.root)
         self.setWindowTitle(
-            NAME + "  ·  便携版  ·  " + (self.alias or desktop.profile_host(self.root) or "主库")
+            f"{NAME}  ·  便携版  {updates.version_of()}  ·  " + (self.alias or desktop.profile_host(self.root) or "主库")
         )
         if self.info:
             rec = self.info["recorder"]
@@ -696,6 +700,8 @@ class Window(QMainWindow):
             status = "已排除" if row["excluded"] else row["status"]
             if row["annotation"] and not row["excluded"]:
                 status = "炸单" if row["label"] == "visible_failure" else "成品有瑕疵"
+            if row.get("video_released"):
+                status += " · 录像已清理"
             self.jobs.addItem(
                 f"{local_time(row['day'])}    {status}\n{description(row)}"
             )
@@ -703,6 +709,23 @@ class Window(QMainWindow):
         self.jobs.setCurrentRow(pos)
         self.jobs.blockSignals(False)
         self.select(pos if self.rows else -1)
+
+    def show_fleet(self):
+        manage(self)
+        self.refresh()
+
+    def clean_recordings(self, parent=None):
+        self.replay.reset()
+        self.frame_key = None
+        self.frames.clear()
+        self.picture = None
+        self.photo.clear()
+        for thumb in self.thumbs:
+            thumb.hide()
+            thumb.setIcon(QIcon())
+        clean_videos(self.root, parent or self)
+        if parent is None:
+            self.refresh()
 
     def show_history(self):
         if not self.row:
@@ -788,6 +811,9 @@ class Window(QMainWindow):
                 self.capture_note.show()
             else:
                 self.photo.setText(capture["text"])
+            return
+        if r and r.get("video_released"):
+            self.photo.setText("本地录像已清理\n打印记录、切片和标注仍保留")
             return
         if r and r["state"] == "printing" and not r["video"]:
             self.photo.setText("本盘尚未归档 · 暂无跟拍状态")
@@ -1299,13 +1325,14 @@ class Window(QMainWindow):
 def main():
     parser = argparse.ArgumentParser(description=NAME)
     parser.add_argument("--data", type=Path, default=default_root())
+    parser.add_argument("--clean-videos", action="store_true", help="仅打开本地录像清理窗口")
     parser.add_argument("--wait-ui", type=int, default=0, help=argparse.SUPPRESS)
     args = parser.parse_args()
     root = args.data.resolve()
     frozen = getattr(sys, "frozen", False)
     home = updates.suite_home()
     exe = Path(sys.executable).resolve()
-    if frozen and not args.wait_ui and exe.parent == home:
+    if frozen and not args.clean_videos and not args.wait_ui and exe.parent == home:
         try:
             target = updates.selected(home, updates.UI)
             if target != exe:
@@ -1330,6 +1357,9 @@ def main():
     app.setStyle("Fusion")
     app.setStyleSheet(STYLE)
     app.setQuitOnLastWindowClosed(False)
+    if args.clean_videos:
+        clean_videos(root)
+        return
     try:
         if frozen and args.wait_ui:
             updates.handoff(args.wait_ui, home, exe)
