@@ -6,7 +6,6 @@ from PySide6.QtCore import QPointF, QRectF, Qt
 from PySide6.QtGui import QColor, QPainter, QPen, QPolygonF
 from PySide6.QtWidgets import (
     QButtonGroup,
-    QCheckBox,
     QDialog,
     QGridLayout,
     QLineEdit,
@@ -183,8 +182,8 @@ class Review(QDialog):
         label(manual, "手动输入", "accent")
         self.custom = QLineEdit()
         self.custom.setAccessibleName("手动输入问题类型")
-        self.custom.setPlaceholderText("例如：接缝鼓包（仅本机）")
-        self.custom.setToolTip(f"最多 {CUSTOM_ISSUE_LIMIT} 字。可与预设类型多选，清空即可取消。贡献时仅记为「其他」。")
+        self.custom.setPlaceholderText("例如：接缝鼓包")
+        self.custom.setToolTip(f"最多 {CUSTOM_ISSUE_LIMIT} 字。可与预设类型多选，清空即可取消。训练表中归为「其他」。")
         self.custom.setMaxLength(CUSTOM_ISSUE_LIMIT)
         self.custom.setClearButtonEnabled(True)
         self.custom.setText(row.get("custom_issue") or "")
@@ -218,20 +217,15 @@ class Review(QDialog):
         self.onset_label = label(right, "", "muted", True)
         self.describe_onset()
         right.addStretch()
-        self.share = QCheckBox("私下交换附详细标注。加密训练表可含主因和失败层，不含手填原文和笔迹")
-        self.share.setChecked(row.get("share_annotation", False))
-        main.addWidget(self.share)
         footer = layout(horizontal=True)
         main.addLayout(footer)
         self.hint = label(
             footer,
-            "仅本地保存标注。贡献包默认保留主因，原图和录像留在本机。",
+            "标注保存在本机。加密训练表可含主因和失败层，手填原文与三维笔迹仅随单独授权的加密原件提供。",
             "muted",
             True,
             1,
         )
-        self.share.toggled.connect(self.sharing)
-        self.sharing(self.share.isChecked())
         button(footer, "取消", self.reject)
         button(footer, "保存标注", self.save, "primary")
         self.select(active if active in frames else next(iter(frames), None))
@@ -319,13 +313,6 @@ class Review(QDialog):
             f"用第 {layer} 层和当前帧填报" if layer else "当前画面没有层号"
         )
 
-    def sharing(self, enabled):
-        self.hint.setText(
-            "下一次贡献将包含详细标注，原图和录像留在本机。"
-            if enabled
-            else "详细标注仅存本地。贡献时只附炸单主因，不含原图和录像。"
-        )
-
     def keyPressEvent(self, event):
         # QDialog would otherwise toggle the first outcome button on Return.
         if self.custom.hasFocus() and event.key() in (Qt.Key_Return, Qt.Key_Enter):
@@ -408,7 +395,6 @@ class Review(QDialog):
             "label": "visible_failure" if failure else "visibly_complete",
             "custom_issue": text or None,
             "annotation": note,
-            "share_annotation": self.share.isChecked(),
             "onset_frame": self.onset,
         }
         try:

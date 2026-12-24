@@ -6,7 +6,7 @@ from pathlib import Path
 
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
-from a1risk import aggregate, contributions, dataset_checks, originals, public_data
+from a1risk import aggregate, contributions, dataset_checks, originals
 
 
 def signed(body, key):
@@ -67,17 +67,6 @@ class DatasetCheckTests(unittest.TestCase):
         self.write(prefix + name, ciphertext[::-1] if damage else ciphertext)
         if extra:
             self.write(prefix + "extra.txt", b"unknown")
-
-    def packet(self, key, sample, rev, withdrawal=False):
-        data = None if withdrawal else {
-            "origin": "human", "target": 0, "reason": None, "toolpath": "a" * 64,
-            "recording": "c" * 64, "features": {"printer_model": "Bambu Lab A1", "feature_version": 1,
-                                              "layer_count": 10, "max_z_mm": 4, "estimated_grams": 2},
-        }
-        body = signed({"format": contributions.FORMAT, "author": key.public_key().public_bytes_raw().hex(),
-                       "records": [{"sample": sample, "rev": rev, "data": data}]}, key)
-        name, raw = public_data.encode(body)
-        self.write(name, raw)
 
     def test_ordinary_code_readme_and_continuous_statistics(self):
         self.write("a1risk/example.py", b"value = 1\n")
@@ -160,25 +149,13 @@ class DatasetCheckTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.verify()
 
-    def test_withdraw_only_preexisting_sample_with_newer_revision(self):
-        key = Ed25519PrivateKey.generate()
-        self.packet(key, "a" * 32, 1)
-        history = self.commit()
+    def test_legacy_plaintext_directory_is_closed(self):
+        self.write("dataset/contributions/" + "a"*64 + "/" + "b"*64 + ".json", b"{}")
+        self.commit()
         with self.assertRaises(ValueError):
             self.verify()
-        self.packet(key, "a" * 32, 2, withdrawal=True)
-        self.commit()
-        self.assertEqual(self.verify(history), "withdrawal")
-        self.git("reset", "--hard", history)
-        self.packet(key, "b" * 32, 2, withdrawal=True)
-        self.commit()
         with self.assertRaises(ValueError):
-            self.verify(history)
-        self.git("reset", "--hard", history)
-        self.packet(key, "a" * 32, 1, withdrawal=True)
-        self.commit()
-        with self.assertRaises(ValueError):
-            self.verify(history)
+            dataset_checks.check_main(self.root)
 
     def test_review_reads_bare_git_objects_without_candidate_checkout(self):
         self.statistics()

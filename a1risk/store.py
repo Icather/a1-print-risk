@@ -10,6 +10,10 @@ from tempfile import NamedTemporaryFile
 from .slices import inspect_slice
 
 SCHEMA = """
+CREATE TABLE IF NOT EXISTS review_exclusions (
+    source TEXT NOT NULL, run INTEGER NOT NULL, excluded INTEGER NOT NULL,
+    PRIMARY KEY (source, run)
+);
 CREATE TABLE IF NOT EXISTS plates (
     package TEXT NOT NULL, plate INTEGER NOT NULL, toolpath TEXT NOT NULL, features TEXT NOT NULL,
     PRIMARY KEY (package, plate)
@@ -77,7 +81,15 @@ class Store:
         if version not in (0, 1):
             self.db.close()
             raise ValueError(f"不支持的数据库版本 {version}")
-        self.db.executescript(SCHEMA + "\nPRAGMA user_version=1;")
+        # Migrate only the local exclusion flag, once, atomically with table creation.
+        tables = {r[0] for r in self.db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        migrate = ""
+        if "exchange" in tables and "review_exclusions" not in tables:
+            migrate = """
+                INSERT OR IGNORE INTO review_exclusions(source,run,excluded)
+                SELECT source,run,1 FROM exchange WHERE excluded=1;
+            """
+        self.db.executescript("BEGIN;\n" + SCHEMA + migrate + "\nPRAGMA user_version=1; COMMIT;")
 
     def object_path(self, digest):
         old = self.original_objects / digest[:2] / digest
@@ -179,13 +191,9 @@ class Store:
                 AND (o.video IS NULL OR o.video=r.video)
                 AND (r.video IS NOT NULL OR (o.origin='human' AND
                      json_type(o.evidence,'$.confirmed_without_video')='true'))
-        """
-        # CLI-only libraries can predate the contribution tables. Do not create a key on export.
-        if self.db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='exchange'").fetchone():
-            query += """
-                AND NOT EXISTS (SELECT 1 FROM exchange x
+                AND NOT EXISTS (SELECT 1 FROM review_exclusions x
                                 WHERE x.source=r.source AND x.run=r.run AND x.excluded=1)
-            """
+        """
         rows = self.db.execute(query + " ORDER BY r.source,r.run", (int(include_vision),))
         for row in rows:
             features = json.loads(row["features"])

@@ -8,7 +8,7 @@ import subprocess
 from pathlib import Path
 from typing import NamedTuple
 
-from . import aggregate, contributions, originals, public_data
+from . import aggregate, contributions, originals
 
 STATISTICS = re.compile(r"dataset/statistics/([0-9]{6})\.json")
 DELIVERY = re.compile(r"dataset/(training|originals)/([0-9a-f]{64})/(manifest\.json|[0-9]{6}\.bin)")
@@ -119,26 +119,6 @@ def _review_readme(repository, change):
     raw.decode("utf-8")
 
 
-def _review_withdrawal(repository, base):
-    packet = public_data.review(base, repository)
-    public_data.require_withdrawal(packet)
-    # Only a revision of a genuinely historical sample may enter this legacy area.
-    revisions = set()
-    latest = {}
-    for path, (mode, kind, sha) in _tree(repository, base, "dataset/contributions").items():
-        require(mode == "100644" and kind == "blob", "历史样本包含非普通文件")
-        bundle = public_data.decode(_path(path), _blob(repository, sha, public_data.MAX_BYTES))
-        for row in bundle["records"]:
-            key = (bundle["author"], row["sample"])
-            version = (*key, row["rev"])
-            require(version not in revisions, "历史样本版本重复")
-            revisions.add(version)
-            latest[key] = max(latest.get(key, 0), row["rev"])
-    for row in packet["records"]:
-        previous = latest.get((packet["author"], row["sample"]))
-        require(previous is not None and row["rev"] > previous, "撤回仅适用于历史已发布样本的更高修订")
-
-
 def _review_delivery(repository, base, changes):
     require(len(changes) >= 2, "加密传递必须包含清单和完整分块")
     batches = set()
@@ -188,9 +168,6 @@ def review(base, repository):
     if all(c.path.startswith(b"dataset/statistics/") for c in data):
         _review_statistics(repository, base, data)
         return "statistics"
-    if all(c.path.startswith(b"dataset/contributions/") for c in data):
-        _review_withdrawal(repository, base)
-        return "withdrawal"
     if all(c.path.startswith((b"dataset/training/", b"dataset/originals/")) for c in data):
         require(len(data) == len(changes), "加密传递必须使用独立分支")
         return _review_delivery(repository, base, changes)
@@ -221,7 +198,7 @@ def check_main(root):
     if dataset.exists():
         require(dataset.is_dir(), "公开数据目录必须是目录")
         for path in dataset.iterdir():
-            require(path.name in ("README.md", "statistics", "contributions") and not path.is_symlink(),
+            require(path.name in ("README.md", "statistics") and not path.is_symlink(),
                     "主库数据目录含未知文件或加密传递文件")
             if path.name == "README.md":
                 require(path.is_file() and path.stat().st_size <= MAX_README_BYTES, "数据说明文件无效")
@@ -230,8 +207,6 @@ def check_main(root):
                 raw.decode("utf-8")
             else:
                 require(path.is_dir(), "数据目录结构无效")
-        if (dataset / "contributions").exists():
-            public_data.collect(root)
     return check_statistics(root)
 
 
@@ -239,7 +214,6 @@ MESSAGES = {
     "other": "普通代码变更，未新增数据文件。",
     "documentation": "数据说明文本校验通过。",
     "statistics": "公开统计格式、阈值、连续版号与历史文件保护校验通过。",
-    "withdrawal": "历史样本签名撤回校验通过。",
     "delivery-training": "加密训练表传递完整性与签名校验通过。等待维护者接收，无需合并；本校验不代表公开统计或明文内容审核。",
     "delivery-originals": "加密原件传递完整性与签名校验通过。等待维护者接收，无需合并；本校验不代表公开统计或明文内容审核。",
 }

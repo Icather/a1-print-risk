@@ -11,18 +11,9 @@ from unittest.mock import Mock, patch
 from test_pipeline import sliced
 
 from a1risk import bambu_cloud as cloud
-from a1risk import desktop, manual_slice, privacy, public_data
+from a1risk import desktop, manual_slice, privacy
 from a1risk.acceptance import ready_for_review, video_baseline
-from a1risk.contributions import (
-    canonical,
-    init,
-    key,
-    local_rows,
-    prepare,
-    receive,
-    received_rows,
-    validate,
-)
+from a1risk.contributions import init, local_rows, reviewed_rows
 from a1risk.dashboard import api, public_row
 from a1risk.store import open_store
 
@@ -71,17 +62,14 @@ class RecordingTests(unittest.TestCase):
                     "review",
                     {**row, "label": "visibly_complete", "confirmed_without_video": value},
                 )
-        self.assertIsNone(prepare(self.store))
+        self.assertFalse(list(reviewed_rows(self.store)))
         self.assertFalse(list(self.store.dataset()))
         api(self.store, "review", {**row, "label": "visibly_complete", "confirmed_without_video": True})
         self.assertEqual(len(list(self.store.dataset())), 1)
-        packet = prepare(self.store)
-        self.assertEqual(packet["format"], "a1risk/3")
-        data = packet["records"][0]["data"]
-        self.assertIs(data["confirmed_without_video"], True)
-        self.assertIsNone(data["recording"])
-        self.assertNotIn("private-name", canonical(packet).decode())
-        public_data.encode(packet)
+        data = next(reviewed_rows(self.store))
+        self.assertEqual(data["target"], 0)
+        self.assertTrue(self.row()["confirmed_without_video"])
+        self.assertNotIn("private-name", json.dumps(data))
         with self.assertRaises(ValueError):
             api(
                 self.store,
@@ -90,7 +78,7 @@ class RecordingTests(unittest.TestCase):
             )
         api(self.store, "review", {**self.row(), "label": "unknown"})
         self.assertFalse(self.row()["usable"])
-        self.assertIsNone(prepare(self.store)["records"][0]["data"])
+        self.assertFalse(list(reviewed_rows(self.store)))
         self.assertFalse(list(self.store.dataset()))
 
     def test_external_interruption_excluded_from_all_local_training_paths(self):
@@ -111,15 +99,14 @@ class RecordingTests(unittest.TestCase):
         self.assertEqual(row["reason"], "shift")
         self.assertIsNone(row["annotation"]["layer"])
         self.assertTrue(row["excluded"])
-        self.assertFalse(list(received_rows(self.store, with_local=True)))
-        self.assertIsNone(prepare(self.store))
+        self.assertFalse(list(reviewed_rows(self.store)))
         self.assertEqual(self.store.stats()["eligible_reviewed_runs"], 0)
         for include_vision in (True, False):
             self.assertFalse(list(self.store.dataset(include_vision)))
             self.assertEqual(export_dataset(self.store, include_vision)["samples"], 0)
         api(self.store, "exclude", {**row, "value": False})
         self.assertEqual([r["target"] for r in self.store.dataset()], [1])
-        self.assertEqual(len(list(received_rows(self.store, with_local=True))), 1)
+        self.assertEqual(len(list(reviewed_rows(self.store))), 1)
 
     def test_old_unconfirmed_labels_kept_but_excluded(self):
         self.complete()
@@ -133,25 +120,13 @@ class RecordingTests(unittest.TestCase):
         self.assertEqual(self.row()["label"], "visibly_complete")
         self.assertEqual(self.row()["status"], "无录像 · 待本人确认")
         self.assertFalse(list(self.store.dataset()))
-        self.assertIsNone(prepare(self.store))
+        self.assertFalse(list(reviewed_rows(self.store)))
         api(
             self.store,
             "review",
             {**self.row(), "label": "visible_failure", "confirmed_without_video": True},
         )
-        old = prepare(self.store)
-        del old["records"][0]["data"]["confirmed_without_video"]
-        del old["signature"]
-        old["signature"] = key(self.store).sign(canonical(old)).hex()
-        with self.assertRaises(ValueError):
-            validate(old)
-        del old["signature"]
-        old["format"] = "a1risk/1"
-        old["signature"] = key(self.store).sign(canonical(old)).hex()
-        receive(self.store, old, trusted_file=True)
-        self.assertFalse(list(received_rows(self.store)))
-        with self.assertRaises(ValueError):
-            public_data.encode(old)
+        self.assertEqual(next(reviewed_rows(self.store))["target"], 1)
 
     def test_missing_video_never_requires_camera(self):
         ftp = Mock()

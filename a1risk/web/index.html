@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>a1炸单检测套件</title>
-<link rel="stylesheet" href="/app.css"><script defer src="/app.js?v=0.9.2"></script>
+<link rel="stylesheet" href="/app.css"><script defer src="/app.js?v=0.9.3"></script>
 </head>
 <body>
 <header><div class="bar">
@@ -11,12 +11,10 @@
 <button id="pair" class="plain">连接打印机</button>
 <button id="record" class="plain">记录已关</button>
 <div class="spacer"></div>
-<button id="settings">同步设置</button><button id="import">导入贡献包</button><button id="pool">接收库</button>
-<input id="file" hidden type="file" accept=".a1data">
+<button id="settings">本机设置</button>
 </div></header>
 <main>
-<div class="intro"><div><h1>结果标注</h1><p id="desc">正在加载本地样本…</p></div>
-<button class="primary" id="share">私下交换</button></div>
+<div class="intro"><div><h1>结果标注</h1><p id="desc">正在加载打印记录…</p></div></div>
 <div id="warning" hidden></div>
 <div class="workspace">
 <aside>
@@ -33,7 +31,7 @@
 </section>
 <div class="empty" id="none" hidden><h2>这里还没有打印记录</h2><p>录像可选，无录像时请本人核对实物并确认反馈准确。</p><button id="start" class="primary">连接 A1</button></div>
 </div>
-<footer><span>本页仅供私下交换逐盘明文。GitHub 加密训练表与原件请在桌面端单独授权。</span><span id="receiver"></span></footer>
+<footer>请在桌面版「GitHub 贡献」查看公开统计规则，分别授权加密训练表和加密原件。</footer>
 </main>
 <dialog id="dialog"><form id="modal"><div class="heading"><h2 id="modalTitle"></h2><button id="close" type="button" aria-label="关闭">×</button></div><div id="body"></div><div id="actions"></div></form></dialog>
 <div id="toast" role="status" hidden></div>

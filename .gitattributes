@@ -1,5 +1,4 @@
 * text=auto eol=lf
-dataset/contributions/**/*.json -text
 dataset/originals/** -text
 dataset/training/** -text
 dataset/statistics/** -text

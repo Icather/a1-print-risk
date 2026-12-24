@@ -142,37 +142,6 @@ class PortableTests(unittest.TestCase):
         with single_instance(self.root) as restarted:
             self.assertTrue(restarted)
 
-    def test_signed_export_import_and_existing_file(self):
-        from a1risk.dashboard import api
-        from a1risk.portable import read_bundle, save_bundle
-
-        self.add_run()
-        self.store.observe(
-            "fixture",
-            2,
-            "human",
-            "review",
-            "visibly_complete",
-            evidence={"confirmed_without_video": True},
-        )
-        bundle = api(self.store, "preview", {})["bundle"]
-        dest = self.root / "打印 01.a1data"
-        save_bundle(dest, bundle)
-        with self.assertRaises(FileExistsError):
-            save_bundle(dest, bundle)
-        with self.assertRaises(ValueError):
-            save_bundle(self.root / "index.sqlite3", bundle)
-        params = {"bundle": read_bundle(dest)}
-        self.assertEqual(api(self.store, "import", params)["added"], 1)
-        self.assertEqual(api(self.store, "import", params)["skipped"], 1)
-        result = api(self.store, "export-pool", {})
-        self.assertEqual(result["samples"], 1)
-        self.assertEqual(Path(result["file"]).parent, self.root.resolve())
-        bundle["records"][0]["rev"] += 1
-        dest.write_text(json.dumps(bundle), encoding="utf-8")
-        with self.assertRaises(ValueError):
-            read_bundle(dest)
-
     def wait_idle(self, window):
         from PySide6.QtTest import QTest
 
@@ -181,6 +150,40 @@ class PortableTests(unittest.TestCase):
             self.assertLess(time.monotonic(), deadline)
             QTest.qWait(15)
         self.assertFalse(window.warning.isVisible(), window.warning.text())
+
+    def test_desktop_only_offers_github_contributions(self):
+        from PySide6.QtWidgets import QPushButton
+
+        from a1risk.portable import Window
+
+        window = Window(self.root)
+        self.addCleanup(window.deleteLater)
+        self.addCleanup(window.tray.hide)
+        window.show()
+        self.wait_idle(window)
+
+        def visible_buttons():
+            return {
+                button.text(): button
+                for button in window.findChildren(QPushButton)
+                if button.isVisible()
+            }
+
+        legacy_entries = ("私下交换", "导入贡献包", "接收库", "同步设置", "自动同步")
+        welcome = visible_buttons()
+        self.assertIn("GitHub 贡献", welcome)
+        self.assertFalse(any(entry in caption for entry in legacy_entries for caption in welcome))
+        self.add_run()
+        window.refresh()
+        self.wait_idle(window)
+        self.assertEqual(window.pages.currentIndex(), 1)
+        workspace = visible_buttons()
+        self.assertFalse(any(entry in caption for entry in legacy_entries for caption in workspace))
+        with patch("a1risk.portable.GitHubDialog") as dialog:
+            workspace["GitHub 贡献"].click()
+            dialog.assert_called_once_with(window, self.root, window.row["id"])
+            dialog.return_value.exec.assert_called_once_with()
+        window.close()
 
     def test_live_frame_follows_index_not_record_version(self):
         from io import BytesIO
@@ -354,12 +357,13 @@ class PortableTests(unittest.TestCase):
         from PySide6.QtCore import QPoint, Qt
         from PySide6.QtGui import QPixmap
         from PySide6.QtTest import QTest
+        from PySide6.QtWidgets import QCheckBox
 
         from a1risk.annotation_ui import Review
 
         pix = QPixmap(800, 400)
         pix.fill(Qt.white)
-        row = {"layers": 75, "video": True, "reason": None}
+        row = {"layers": 75, "video": True, "reason": None, "share_annotation": True}
         dlg = Review(None, row, {12: pix, 95: pix}, 12)
         self.addCleanup(dlg.deleteLater)
         dlg.show()
@@ -380,7 +384,11 @@ class PortableTests(unittest.TestCase):
         dlg.outcome.button(0).click()
         dlg.save()
         self.assertEqual(dlg.values["label"], "visibly_complete")
-        self.assertFalse(dlg.values["share_annotation"])
+        self.assertFalse(any(
+            "分享" in box.text() or "私下交换" in box.text()
+            for box in dlg.findChildren(QCheckBox)
+        ))
+        self.assertNotIn("share_annotation", dlg.values)
         self.assertEqual(dlg.values["annotation"]["layer"], 75)
         self.assertEqual(dlg.values["annotation"]["issues"], ["overhang", "nozzle_blob"])
 
@@ -444,54 +452,4 @@ class PortableTests(unittest.TestCase):
         self.assertTrue(window.prediction.isVisible())
         window.review_tab.click()
         self.assertEqual(window.pages.currentIndex(), 0)
-        window.close()
-
-    def test_offline_preview_save_and_reimport_in_native_window(self):
-        from PySide6.QtCore import QTimer
-        from PySide6.QtWidgets import QFileDialog, QMessageBox
-
-        from a1risk.portable import Window
-
-        self.add_run()
-        self.store.observe(
-            "fixture",
-            2,
-            "human",
-            "review",
-            "visibly_complete",
-            evidence={"confirmed_without_video": True},
-        )
-        dest = self.root / "离线贡献样本.a1data"
-        window = Window(self.root)
-        self.addCleanup(window.deleteLater)
-        self.addCleanup(window.tray.hide)
-        window.show()
-        self.wait_idle(window)
-        dialogs = []
-        timer = QTimer(window)
-
-        def approve():
-            dlg = self.app.activeModalWidget()
-            if dlg:
-                dialogs.append(dlg.windowTitle())
-                dlg.accept()
-
-        timer.timeout.connect(approve)
-        timer.start(30)
-        with (
-            patch.object(QFileDialog, "getSaveFileName", return_value=(str(dest), "")),
-            patch.object(QFileDialog, "getOpenFileName", return_value=(str(dest), "")),
-            patch.object(QMessageBox, "information") as notify,
-            patch("a1risk.dashboard.deliver") as remote,
-        ):
-            window.share()
-            self.wait_idle(window)
-            self.assertTrue(dest.is_file())
-            window.import_file()
-            self.wait_idle(window)
-            timer.stop()
-            self.assertEqual(len(dialogs), 3)
-            self.assertEqual(notify.call_count, 2)
-            self.assertEqual(window.info["received"], 1)
-            remote.assert_not_called()
         window.close()

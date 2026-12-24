@@ -83,8 +83,16 @@ class OriginalUploadUITests(unittest.TestCase):
         self.assertTrue(dlg.cancel_preview.isHidden())
         self.assertTrue(dlg.original_send.isHidden())
         self.assertTrue(dlg.training_send.isHidden())
+        self.assertEqual(
+            {dlg.public_button.text(), dlg.training_button.text(), dlg.originals_button.text()},
+            {"公开统计说明", "加密训练表（推荐）", "加密上传原件"},
+        )
         captions = [b.text() for b in dlg.findChildren(QPushButton)]
-        self.assertFalse(any("复制" in x or "代提交" in x for x in captions))
+        self.assertFalse(any(
+            term in caption
+            for term in ("复制", "代提交", "私下交换", "贡献包")
+            for caption in captions
+        ))
         self.assertFalse(hasattr(dlg, "copy_prompt"))
         self.public_preview.assert_not_called()
         self.public_send.assert_not_called()
@@ -93,6 +101,25 @@ class OriginalUploadUITests(unittest.TestCase):
             self.assertTrue(opened.call_args.args[0].toString().endswith("/blob/main/三层数据说明.md"))
             dlg.last.click()
             self.assertEqual(opened.call_args.args[0].toString(), self.public_link)
+
+    def test_legacy_plaintext_file_link_is_not_offered(self):
+        from PySide6.QtGui import QDesktopServices
+
+        from a1risk import github
+        from a1risk.github_ui import GitHubDialog
+        from a1risk.store import open_store
+
+        with open_store(self.root) as store, store.db:
+            store.db.execute(
+                "UPDATE preferences SET value=? WHERE name='last_github_pr'",
+                (github.WEB + "/blob/main/dataset/contributions/old.json",),
+            )
+        dialog = GitHubDialog(None, self.root)
+        self.addCleanup(dialog.reject)
+        self.assertTrue(dialog.last.isHidden())
+        with patch.object(QDesktopServices, "openUrl") as opened:
+            dialog.open_last()
+            opened.assert_not_called()
 
     def test_independent_consents_links_and_repeat_backup(self):
         dlg = self.dlg

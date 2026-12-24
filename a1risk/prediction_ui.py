@@ -95,7 +95,7 @@ class Prediction(QWidget):
         same.addStretch()
         label(
             main,
-            "仅使用本机和接收库中已人工复核的 A1 样本。按录像去重，冲突记录不参与计算。",
+            "仅使用本机已人工复核的 A1 样本。按录像去重，冲突记录不参与计算。",
             "muted",
             True,
         )
@@ -183,7 +183,7 @@ class Prediction(QWidget):
         elif plate["status"] == "insufficient_data":
             self.estimate.setText("样本不足")
             self.explain.setText(
-                f"至少需要 3 组刀路，成功和炸单需各覆盖 2 组。目前成功 {stats['good']} 组、炸单 {stats['bad']} 组。可继续标注实打结果或导入贡献包。"
+                f"至少需要 3 组刀路，成功和炸单需各覆盖 2 组。目前成功 {stats['good']} 组、炸单 {stats['bad']} 组。可继续标注本机实打结果。"
             )
         else:
             self.estimate.setText("暂无法估计")

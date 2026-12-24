@@ -10,7 +10,7 @@ from unittest.mock import patch
 from zipfile import ZipFile
 
 from a1risk.annotations import validate_annotation
-from a1risk.contributions import exclude, init, local_rows, prepare, receive, received_rows, review_counts
+from a1risk.contributions import exclude, init, local_rows, reviewed_rows, review_counts
 from a1risk.dashboard import api, public_row
 from a1risk.forecast import forecast
 from a1risk.store import open_store
@@ -20,9 +20,7 @@ class SuiteTests(unittest.TestCase):
     def setUp(self):
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.db = self.enterContext(open_store(self.root / "fixture"))
-        self.receiver = self.enterContext(open_store(self.root / "receiver"))
-        for store in (self.db, self.receiver):
-            init(store)
+        init(self.db)
         self.gcode = self.root / "test.gcode"
         self.gcode.write_bytes(
             b"; total layer number: 120\n; max_z_height: 24.0\n"
@@ -53,7 +51,7 @@ class SuiteTests(unittest.TestCase):
         with self.db.db as sql:
             sql.execute("UPDATE runs SET video=? WHERE run=?", (f"{i + 100:064x}", i))
 
-    def review(self, shared=False, label="visible_failure", annotation=None):
+    def review(self, label="visible_failure", annotation=None):
         row = public_row(local_rows(self.db)[0])
         api(
             self.db,
@@ -64,7 +62,6 @@ class SuiteTests(unittest.TestCase):
                 "confirmed_without_video": True,
                 "reason": None,
                 "custom_issue": None,
-                "share_annotation": shared,
                 "annotation": self.note if annotation is None else annotation,
             },
         )
@@ -82,7 +79,7 @@ class SuiteTests(unittest.TestCase):
         self.assertEqual(review_counts(self.db.root), (3, 1))
         exclude(self.db, "local", 2, True)
         self.assertEqual(review_counts(self.db.root), (2, 1))
-        self.assertEqual(review_counts(self.receiver.root), (0, 0))
+        self.assertEqual(review_counts(self.root / "unused"), (0, 0))
         buckets = {r["run"]: public_row(r)["review_group"] for r in local_rows(self.db)}
         self.assertEqual(buckets, {1: "ready", 2: None, 3: "pending", 4: None, 5: "pending", 6: None})
         exclude(self.db, "local", 1, True)
@@ -102,7 +99,7 @@ class SuiteTests(unittest.TestCase):
         self.assertEqual(bad.read_bytes(), b"broken")
         self.assertEqual(review_counts(self.db.root), (1, 0))
 
-    def test_custom_issue_is_local_even_with_detailed_sharing(self):
+    def test_old_sharing_flag_does_not_include_custom_issue_or_regions(self):
         row = public_row(local_rows(self.db)[0])
         text = "接缝鼓包 <本地测试>"
         for shared in (False, True):
@@ -116,15 +113,12 @@ class SuiteTests(unittest.TestCase):
                 row = public_row(local_rows(self.db)[0])
                 self.assertEqual(row["custom_issue"], text)
                 self.assertEqual(row["reason"], issues[0])
-                bundle = prepare(self.db)
-                self.assertNotIn(text, json.dumps(bundle, ensure_ascii=False))
-                self.assertNotIn("custom_issue", json.dumps(bundle))
-                data = bundle["records"][0]["data"]
+                self.assertNotIn("share_annotation", row)
+                data = next(reviewed_rows(self.db))
+                self.assertNotIn(text, json.dumps(data, ensure_ascii=False))
+                self.assertNotIn("custom_issue", data)
+                self.assertNotIn("annotation", data)
                 self.assertEqual(data["reason"], issues[0])
-                self.assertEqual("annotation" in data, shared)
-                if shared:
-                    self.assertEqual(data["annotation"]["issues"], issues)
-                receive(self.receiver, bundle, trusted_file=True)
         plain = self.review()
         self.assertIsNone(plain["custom_issue"])
 
@@ -142,45 +136,29 @@ class SuiteTests(unittest.TestCase):
                 })
         self.assertEqual(public_row(local_rows(self.db)[0])["version"], row["version"])
 
-    def test_region_privacy_correction_revoke_and_old_format(self):
+    def test_region_stays_in_local_review_and_correction_replaces_result(self):
         row = self.review()
         self.assertEqual(row["annotation"], self.note)
         self.assertEqual(row["reason"], "nozzle_blob")
-        first = prepare(self.db)
-        self.assertNotIn("annotation", first["records"][0]["data"])
-        self.review(True)
-        second = prepare(self.db)
-        self.assertEqual(second["format"], "a1risk/2")
-        self.assertEqual(second["records"][0]["rev"], 2)
-        receive(self.receiver, second, trusted_file=True)
-        exported = next(received_rows(self.receiver))
-        self.assertEqual(exported["annotation"], self.note)
-        self.assertNotIn("annotation", exported["features"])
-        self.review(False)
-        third = prepare(self.db)
-        receive(self.receiver, third, trusted_file=True)
-        self.assertNotIn("annotation", next(received_rows(self.receiver)))
+        self.assertNotIn("annotation", next(reviewed_rows(self.db)))
         self.db.observe("local", 1, "human", "legacy", "visibly_complete")
-        legacy = prepare(self.db)
-        self.assertEqual(legacy["format"], "a1risk/1")
-        receive(self.receiver, legacy, trusted_file=True)
-        self.assertEqual(next(received_rows(self.receiver))["target"], 0)
+        self.assertEqual(next(reviewed_rows(self.db))["target"], 0)
 
     def test_layer_only_quality_and_stale_recording(self):
         note = {"issues": ["overhang"], "layer": 7, "regions": []}
-        self.review(True, "visibly_complete", note)
-        sample = prepare(self.db)["records"][0]["data"]
+        self.review("visibly_complete", note)
+        sample = next(reviewed_rows(self.db))
         self.assertEqual(sample["target"], 0)
         self.assertIsNone(sample["reason"])
-        self.assertEqual(sample["annotation"]["layer"], 7)
+        self.assertEqual(public_row(local_rows(self.db)[0])["annotation"]["layer"], 7)
         with self.db.db as sql:
             sql.execute("UPDATE runs SET video=NULL")
         self.assertIsNone(public_row(local_rows(self.db)[0])["annotation"])
-        self.assertIsNone(prepare(self.db)["records"][0]["data"])
+        self.assertFalse(list(reviewed_rows(self.db)))
         with self.assertRaises(ValueError):
-            self.review(True)
-        self.review(True, annotation={"issues": [], "layer": 11, "regions": []})
-        self.assertEqual(prepare(self.db)["records"][0]["data"]["annotation"]["layer"], 11)
+            self.review()
+        self.review(annotation={"issues": [], "layer": 11, "regions": []})
+        self.assertEqual(public_row(local_rows(self.db)[0])["annotation"]["layer"], 11)
 
     def test_malformed_evidence_and_bounds(self):
         for change in (
@@ -192,7 +170,7 @@ class SuiteTests(unittest.TestCase):
             {"private": "text"},
         ):
             with self.assertRaises(ValueError):
-                self.review(True, annotation={**self.note, **change})
+                self.review(annotation={**self.note, **change})
         for change in (
             {"frame_pct": 88},
             {"width": 0},
@@ -205,14 +183,16 @@ class SuiteTests(unittest.TestCase):
             note["regions"][0].update(change)
             with self.assertRaises(ValueError):
                 validate_annotation(note, 120, True)
-        self.assertIsNone(prepare(self.db))
+        self.assertFalse(list(reviewed_rows(self.db)))
 
     def test_predict_without_duplicates_or_unreviewed_sample(self):
         result = forecast(self.db, self.gcode)
         self.assertEqual(result["stats"]["runs"], 0)
         self.review()
-        pack = prepare(self.db)
-        receive(self.db, pack, trusted_file=True)
+        # A stale pre-upgrade inbox must never contribute to predictions.
+        with self.db.db as db:
+            db.execute("CREATE TABLE inbox(author, sample, payload)")
+            db.execute("INSERT INTO inbox VALUES('other','1','invalid old payload')")
         plate = forecast(self.db, self.gcode)["plates"][1]
         self.assertEqual(plate["status"], "insufficient_data")
         self.assertEqual(plate["same_toolpath_runs"], 1)

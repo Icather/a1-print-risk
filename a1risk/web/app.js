@@ -81,7 +81,7 @@ function render() {
   const r=selected;
   $("title").textContent=printName(r);
   $("sub").textContent=time(r.day)+" · 盘号 "+(r.plate??"待确认")+" · "+(stateNames[r.state]||r.state)+(r.print_progress?"  "+r.print_progress:"");
-  $("exclude").textContent=r.excluded?"恢复贡献":"排除此单";
+  $("exclude").textContent=r.excluded?"恢复纳入":"排除此单";
   $("current").textContent=r.label?(r.origin==="human"?"人工 · ":"视觉 · ")+labels[r.label]+(r.reason?" · "+reasons[r.reason]:""):r.status;
   if(r.annotation){
     const a=r.annotation;
@@ -124,8 +124,7 @@ async function refresh(){
   $("record").textContent=rec.running?(rec.paused?"正在停止…":"记录已开 · 点击关闭"):"记录已关 · 点击开启";
   $("record").disabled=rec.running&&rec.paused;
   const n=info.records.filter(r=>r.review_group==="ready").length;
-  $("desc").textContent=info.records.length+" 次实打 · 已归档录像 "+info.records.filter(r=>r.video).length+" 段 · "+n+" 条可贡献的人工样本";
-  $("receiver").textContent="接收库已复核 "+info.received+" 条 · 自动同步"+(info.auto?"已开启":"已关闭");
+  $("desc").textContent=info.records.length+" 次实打 · 已归档录像 "+info.records.filter(r=>r.video).length+" 段 · "+n+" 条可贡献的人工复核记录";
   $("warning").textContent=info.error||rec.error||"";
   $("warning").hidden=!$("warning").textContent;
   render();
@@ -136,7 +135,7 @@ async function review(label,reason=null){
   const unrecorded=!item.video && label!=="unknown";
   if(unrecorded && !confirm("此单没有录像。请核对本盘实物和结果，确认反馈准确后再保存。不确定请选「无法判断」。")) return;
   await api("review",{id:item.id,version:item.version,label,reason,confirmed_without_video:unrecorded});
-  await refresh(); message("已保存复核结果"+(info.auto?"，将在下一轮同步":""));
+  await refresh(); message("已保存复核结果");
 }
 function pair(){
   const b=modal("连接局域网 A1");
@@ -144,7 +143,7 @@ function pair(){
   if(rec.running){
     tag(b,"p","采集器正在运行 · "+rec.host);
     tag(b,"p",({printing:"正在打印 · "+rec.progress_text,ready:"等待下一单",collecting:"等待录像写入",pairing:"正在连接设备"})[rec.stage]||rec.stage);
-    tag(b,"p","录像可选。没有录像时需本人确认反馈准确。关闭贡献页后，采集进程仍会运行。");
+    tag(b,"p","录像可选。没有录像时需本人确认反馈准确。关闭页面后，采集进程仍会运行。");
     action("停止设备采集",async()=>{
       if(!confirm("确定暂停本机记录？打印机将继续打印。"))return;
       await api("stop");$("dialog").close();message("已通知采集器停止");setTimeout(()=>refresh().catch(e=>message(e.message)),2500);
@@ -152,7 +151,7 @@ function pair(){
     return;
   }
   if(rec.cloud){tag(b,"p","请从桌面版开启此账号设备的记录。");return;}
-  tag(b,"p","可从 Studio 自动发现设备和证书。记录包含任务及切片。开启后也会恢复已配置的自动同步。");
+  tag(b,"p","可从 Studio 自动发现设备和证书。记录包含任务及切片。");
   const ip=field("打印机 IP",rec.host);
   if(rec.choices.length>1) tag(b,"p","Studio 当前连接的地址："+rec.choices.join("、"));
   const code=field("局域网访问码（已配对可留空）","","password");
@@ -163,53 +162,15 @@ function pair(){
   });
 }
 function settings(){
-  const b=modal("贡献与同步设置");
-  tag(b,"p","将下面的公钥交给接收方登记。公钥可关联同一份本地库历次贡献。");
-  tag(b,"pre",info.key);
-  button(b,"复制公钥",async()=>{await navigator.clipboard.writeText(info.key);message("已复制");});
-  const url=field("接收端地址",info.auto);
+  modal("本机设置");
   const model=field("本机 Ollama 视觉模型名（留空关闭自动标注）",info.model);
-  const auto=field("授权每分钟自动提交已复核样本、更正和撤回",!!info.auto,"checkbox");
-  const vision=field("同时分享视觉模型候选标签",info.vision,"checkbox");
-  tag(b,"p","自动同步在套件运行时生效，首次会发送全部符合条件的历史样本。暂停后已送达的数据仍在接收端，排除记录并再次同步可以撤回。");
-  if(info.last_sync)tag(b,"p","最近收到回执 · "+time(info.last_sync));
-  action("退出套件",async()=>{
-    await api("quit");$("dialog").close();document.body.textContent="本地套件已退出，自动同步已暂停。打印采集独立运行。";
+  action("退出本机页面",async()=>{
+    await api("quit");clearInterval(refreshTimer);
+    $("dialog").close();document.body.textContent="本地页面已退出，打印采集独立运行。";
   },"");
   action("保存设置",async()=>{
-    if(auto.checked&&!confirm("确认授权将符合条件的样本持续发送至 "+url.value+" ？"))return;
-    await api("auto",{url:url.value,model:model.value,enabled:auto.checked,vision:vision.checked});
+    await api("vision-settings",{model:model.value});
     $("dialog").close(); await refresh(); message("设置已保存");
-  });
-}
-function share(){
-  const b=modal("选择贡献范围");
-  tag(b,"p","明文仅供私下交换，请勿公开。包含切片参数、结果、失败原因、签名公钥和分组去重标识。文件名、设备地址、原始切片与录像留在本机。");
-  const url=field("接收端地址（留空则保存离线包）",info.auto);
-  const vision=field("包含视觉候选，供单独评估",false,"checkbox");
-  const single=field("只处理当前选中记录",false,"checkbox");
-  tag(b,"p","默认处理全库，包括已排除或改为无法判断的记录产生的撤回请求。");
-  action("检查待分享字段",async()=>{
-    const params={url:url.value.trim(),vision:vision.checked,ids:single.checked&&selected?[selected.id]:null};
-    const {bundle}=await api("preview",params);
-    if(!bundle){message("暂无可提交的变更，请先复核对应实打。");return;}
-    const preview=modal("确认贡献内容");
-    const count=bundle.records.filter(r=>!r.data).length;
-    tag(preview,"p","样本 "+(bundle.records.length-count)+" 条 · 撤回 "+count+" 条 · "+(params.url||"仅保存到本机"));
-    tag(preview,"pre",JSON.stringify(bundle,null,2));
-    action("返回",share,"");
-    action(params.url?"确认发送":"保存贡献包",async()=>{
-      const reply=await api(params.url?"send":"download",{...params,signature:bundle.signature});
-      if(reply.bundle){
-        const a=document.createElement("a");
-        a.href=URL.createObjectURL(new Blob([JSON.stringify(reply.bundle)],{type:"application/json"}));
-        a.download="A1贡献_"+new Date().toISOString().slice(0,10)+".a1data";
-        a.click();setTimeout(()=>URL.revokeObjectURL(a.href),5000);
-      }
-      $("dialog").close();
-      message(reply.bundle?"已生成离线贡献包":"接收成功 · 回执 "+reply.receipt.slice(0,12));
-      await refresh();
-    });
   });
 }
 $("modal").onsubmit=e=>e.preventDefault();
@@ -221,28 +182,11 @@ click($("record"),async()=>{
   await api("stop");message("正在停止本机记录，不影响打印");await refresh();
   setTimeout(()=>refresh().catch(e=>message(e.message)),1500);
 });
-click($("settings"),settings);click($("share"),share);
-click($("pool"), async()=>{
-  const data = await api("pool");
-  const b = modal("接收库");
-  tag(b,"strong","人工复核样本 "+data.reviewed+" 条 · 其中炸单 "+data.failures+" 条");
-  tag(b,"p","有效贡献 "+data.active+" 条 · 视觉候选 "+data.vision+" 条 · 重复或冲突的人工记录 "+data.held+" 条");
-  const m=data.metrics;
-  tag(b,"p","独立刀路 "+m.toolpath_groups+" 组 · "+(m.status==="evaluated"?
-    "留组 Brier 分数 "+m.group_balanced_brier.toFixed(3)+"，常数基线 "+m.constant_group_balanced_brier.toFixed(3):
-    "独立样本不足，暂缓评分"));
-  tag(b,"p","同段录像只计一次，标签相互冲突的同级样本会暂缓训练。");
-  const weak=field("导出时包含视觉候选",false,"checkbox");
-  const dest=tag(b,"pre","导出到本机数据目录，格式为 JSONL。");
-  action("导出训练集",async()=>{
-    const result=await api("export-pool",{vision:weak.checked});
-    dest.textContent="已导出 "+result.samples+" 条\n"+result.file;
-  });
-});
+click($("settings"),settings);
 click($("exclude"),async()=>{
   const value=!selected.excluded;
   await api("exclude",{id:selected.id,version:selected.version,value});
-  await refresh();message(value?"已排除。已分享的记录将在下次提交时撤回。":"已更新贡献范围");
+  await refresh();message(value?"已排除，打印记录和标注仍保留":"已恢复纳入数据范围");
 });
 for(const b of document.querySelectorAll("[data-filter]"))click(b,()=>{
   document.querySelector("nav .on").classList.remove("on");b.classList.add("on");filter=b.dataset.filter;render();
@@ -258,7 +202,7 @@ button($("reasons"),"手动输入",()=>{
   const input=field("问题类型（最多 80 字）",item.custom_issue||"");
   input.maxLength=80;
   input.placeholder="例如：接缝鼓包";
-  tag(body,"p","保存为炸单主因，保留其余标注。手动输入的原文仅存本机，贡献时归入「其他」。");
+  tag(body,"p","保存为炸单主因，保留其余标注。手动输入的原文仅存本机。");
   action("保存标注",async()=>{
     const text=input.value.trim();
     if(!text){input.focus();throw Error("请填写问题类型");}
@@ -266,27 +210,10 @@ button($("reasons"),"手动输入",()=>{
     const note=item.annotation||{issues:[],layer:null,regions:[]};
     await api("review",{id:item.id,version:item.version,label:"visible_failure",custom_issue:text,
       annotation:{...note,issues:["other",...note.issues.filter(k=>k!=="other")]},
-      share_annotation:item.share_annotation,onset_frame:item.onset_frame,confirmed_without_video:!item.video});
+      onset_frame:item.onset_frame,confirmed_without_video:!item.video});
     $("dialog").close();await refresh();message("已保存标注，手动输入的原文仅存本机");
   });
   input.focus();
 });
-click($("import"),()=>$("file").click());
-$("file").onchange=async()=>{
-  const file=$("file").files[0]; $("file").value="";
-  if(!file)return;
-  try{
-    if(file.size>2097152)throw Error("文件超过 2 MiB");
-    const bundle=JSON.parse(await file.text());
-    const b=modal("导入本机接收库");
-    tag(b,"p","确认此来源可信后导入。将校验签名，按版本处理更正、重复和撤回。");
-    tag(b,"pre","公钥 "+bundle.author+"\n共 "+bundle.records.length+" 条");
-    action("确认导入",async()=>{
-      const r=await api("import",{bundle});
-      $("dialog").close();await refresh();
-      message("新增 "+r.added+" · 更新 "+r.updated+" · 撤回 "+r.withdrawn+" · 跳过 "+r.skipped);
-    });
-  }catch(e){message(e.message);}
-};
 refresh().catch(e=>message(e.message));
-setInterval(()=>{if(!$("dialog").open&&$("causes").hidden)refresh().catch(e=>message(e.message));},30000);
+const refreshTimer=setInterval(()=>{if(!$("dialog").open&&$("causes").hidden)refresh().catch(e=>message(e.message));},30000);

@@ -26,7 +26,6 @@ dialog{border:none;border-radius:15px;padding:24px;width:min(530px,94vw);color:i
 #body{margin:15px 0}label{display:block;margin:12px 0}input:not([type=checkbox]){display:block;background:#f8faf9;border:1px solid #cddad7;padding:10px;border-radius:7px;width:100%;margin-top:5px}
 #toast,#warning{color:#71420e;background:#fff3da;border-radius:8px;padding:12px;margin-bottom:15px}
 #toast{position:fixed;bottom:20px;left:50%;transform:translateX(-50%);background:#173b36;color:#fff;max-width:90vw;box-shadow:0 4px 10px #12201f30;z-index:10}
-pre{white-space:pre-wrap;overflow-wrap:anywhere;background:#f3f6f5;max-height:30vh;overflow:auto;font-size:12px;padding:12px;border-radius:8px}
 [hidden]{display:none!important}
 @media(max-width:520px){.bar .brand{width:100%}.bar{justify-content:space-between}.intro #desc{font-size:12px}.bar button{padding:6px 3px}#pair{max-width:140px}}
 @media(max-width:800px){.workspace{grid-template-columns:1fr}.bar,main{padding:0 14px}.bar{height:auto;min-height:65px;flex-wrap:wrap;gap:4px;padding-block:9px}.brand{margin:0}.bar button{font-size:12px;padding:7px}.intro{margin:16px 0}.spacer{display:none}#jobs{max-height:175px}.job{padding:10px 14px}section{padding:14px}footer,.heading,.labelrow{flex-wrap:wrap}.choices button{padding:10px 4px}#stage{aspect-ratio:1.78}.primary{white-space:nowrap}h1{font-size:22px}}

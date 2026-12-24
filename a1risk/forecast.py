@@ -8,7 +8,7 @@ from pathlib import Path
 from zipfile import ZipFile
 
 from .baseline import coordinates, nearest_groups, reference_groups, score
-from .contributions import received_rows
+from .contributions import reviewed_rows
 from .slices import inspect_slice
 
 
@@ -66,7 +66,7 @@ def forecast(store, path):
         raise ValueError("请选择已切片的 .gcode.3mf 或文本 .gcode 文件")
     raw = path.suffix.lower() == ".gcode"
     plates = plain_gcode(path) if raw else inspect_slice(path)
-    history = list(received_rows(store, with_local=True))
+    history = list(reviewed_rows(store))
     groups = reference_groups(history)
     stats = {
         "groups": len(groups),

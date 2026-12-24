@@ -162,9 +162,7 @@ class GitHubDialog(QDialog):
                 result = store.db.execute(
                     "SELECT value FROM preferences WHERE name='last_github_pr'"
                 ).fetchone()
-            if result and result[0].startswith(
-                (github.WEB + "/pull/", github.WEB + "/blob/main/dataset/contributions/")
-            ):
+            if result and re.fullmatch(re.escape(github.WEB) + r"/pull/[1-9][0-9]*", result[0]):
                 self.link = result[0]
         except Exception:  # Historical link is optional.
             pass
@@ -237,10 +235,9 @@ class GitHubDialog(QDialog):
             self.summary.setText("公开层由项目维护者汇合多位贡献者的数据后发布统计汇总。")
             self.viewer.setPlainText(
                 "公开统计\n"
-                "维护者汇合多位贡献者的数据后发布人数、盘数、结果分布等统计汇总。"
-                "本机贡献通过下列加密路径送交维护者。\n\n"
+                "维护者汇合多位贡献者的数据后发布人数、盘数、结果分布等统计汇总。\n\n"
                 "加密训练表（推荐）\n"
-                "仅已复核有效盘的训练字段，包括数值、枚举、结果、化名编号及分组标识。"
+                "提供已复核有效盘的工艺与几何统计、结果、主因、失败层、化名编号及分组标识。"
                 "维护者解密后用于统计、研究及训练。\n\n"
                 "加密上传原件（可选）\n"
                 "经授权将切片文件、关联模型和打印记录加密交付维护者，便于进一步研究。"

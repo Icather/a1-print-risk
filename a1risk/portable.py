@@ -2,7 +2,6 @@
 
 import argparse
 import base64
-import json
 import os
 import sys
 import threading
@@ -45,7 +44,7 @@ from .annotations import ISSUES, stroke_key
 from .bambu_ui import Account
 from .calibration_ui import CalibrationDialog
 from .camera_ui import Cameras
-from .contributions import FINISHED, MAX_BYTES, canonical, init, validate
+from .contributions import FINISHED, init
 from .desktop_ui import STYLE, Form, artwork, button, card, label, layout
 from .fleet_ui import manage
 from .forecast import forecast
@@ -94,24 +93,6 @@ def single_instance(root):
                 yield False
                 return
         yield True
-
-
-def read_bundle(path):
-    with path.open("rb") as f:
-        raw = f.read(MAX_BYTES + 1)
-    if len(raw) > MAX_BYTES:
-        raise ValueError("文件超过 2 MiB")
-    obj = json.loads(raw)
-    validate(obj)
-    return obj
-
-
-def save_bundle(path, bundle):
-    if path.suffix.lower() != ".a1data":
-        raise ValueError("请选择 .a1data 文件名")
-    # Never overwrite another export, the library database or a program file.
-    with path.open("xb") as f:
-        f.write(canonical(bundle))
 
 
 def local_time(value):
@@ -228,7 +209,7 @@ class Window(QMainWindow):
         self.record_btn = button(top, "记录已关", self.toggle_recording, "tab")
         self.record_btn.setCheckable(True)
         self.record_btn.setToolTip(
-            "仅控制当前设备。关闭时停止记录、切片监听和后续自动同步，不影响打印。"
+            "仅控制当前设备。关闭时停止记录、切片监听和本机视觉任务，不影响打印。"
         )
         button(top, "拓竹账号", lambda: Account(self).exec(), "link")
         button(top, "多机管理", self.show_fleet)
@@ -250,15 +231,13 @@ class Window(QMainWindow):
         bottom = layout(horizontal=True)
         body.addLayout(bottom)
         self.status = label(bottom, "正在打开样本库…", "muted", stretch=1)
-        self.sync = label(bottom, "", "muted")
         self.stream_btn = button(bottom, "开启串流", self.toggle_stream, "link")
         self.stream_btn.hide()
         self.cameras.changed.connect(self.update_stream_button)
         self.upgrade = button(bottom, "独立升级", self.upgrade_dialog, "link")
         self.upgrade.setToolTip("只升级界面，进行中的采集与录像归档不受影响")
         self.connect_btn = button(bottom, "连接打印机", self.pair, "link")
-        button(bottom, "接收库", self.pool, "link")
-        button(bottom, "同步设置", self.settings, "link")
+        button(bottom, "本机视觉", self.vision_settings, "link")
         button(bottom, "打开数据目录", self.open_root, "link").setToolTip(
             str(self.root)
         )
@@ -327,7 +306,6 @@ class Window(QMainWindow):
         buttons = layout(horizontal=True)
         left.addLayout(buttons)
         self.start = button(buttons, "连接 A1", self.pair, "primary")
-        button(buttons, "导入贡献包", self.import_file)
         buttons.addStretch()
         left.addStretch()
         art = label(intro, "", stretch=4)
@@ -354,7 +332,6 @@ class Window(QMainWindow):
         main.addLayout(intro)
         label(intro, "结果标注", "title")
         self.count = label(intro, "", "muted", stretch=1)
-        button(intro, "私下交换", self.share, "primary")
         row = layout(horizontal=True, gap=14)
         main.addLayout(row, 1)
         left = card(row, margin=11)
@@ -370,7 +347,6 @@ class Window(QMainWindow):
         self.jobs.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         self.jobs.currentRowChanged.connect(self.select)
         left.addWidget(self.jobs, 1)
-        button(left, "导入贡献包", self.import_file, "link")
         details = card(row, margin=15, stretch=1)
         top = layout(horizontal=True)
         details.addLayout(top)
@@ -455,9 +431,7 @@ class Window(QMainWindow):
             event.accept()
             return
         event.ignore()
-        active = self.info and (
-            self.info["recorder"]["running"] or self.info["auto"] or self.info["model"]
-        )
+        active = self.info and (self.info["recorder"]["running"] or self.info["model"])
         if active and self.tray.isVisible():
             self.hide()
             self.tray.showMessage(
@@ -475,7 +449,7 @@ class Window(QMainWindow):
             and self.info["recorder"]["running"]
             and not confirm(
                 self,
-                "退出套件会暂停自动同步。设备采集将独立继续。\n\n若要移动便携目录，请先在主窗口停止设备采集。仍要退出吗？",
+                "退出套件后，设备采集将独立继续。\n\n若要移动便携目录，请先在主窗口停止设备采集。仍要退出吗？",
             )
         ):
             return
@@ -644,13 +618,6 @@ class Window(QMainWindow):
         self.tray_record.setEnabled(not stopping)
         self.update_identity()
         self.update_stream_button()
-        self.sync.setText(
-            "自动同步已暂停"
-            if rec.get("paused") and info["auto"]
-            else "自动同步已开启"
-            if info["auto"]
-            else ""
-        )
         if stopping:
             QTimer.singleShot(1000, self.refresh)
         self.warning.setText(info["error"] or rec["error"] or "")
@@ -755,7 +722,7 @@ class Window(QMainWindow):
         )
         self.annotate.setEnabled(reviewable)
         self.history.setEnabled(bool(r))
-        self.exclude.setText("恢复贡献" if r and r["excluded"] else "排除此单")
+        self.exclude.setText("恢复纳入" if r and r["excluded"] else "排除此单")
         self.title.setText(description(r) if r else "此筛选下暂无记录")
         self.subtitle.setText(
             f"{local_time(r['day'])}  ·  盘号 {r['plate'] or '待确认'}  ·  {STATES.get(r['state'], r['state'])}"
@@ -983,7 +950,7 @@ class Window(QMainWindow):
         if not rec["running"] and rec.get("cloud"):
             if confirm(
                 self,
-                f"开启 {rec['host']} 的状态记录？仅从现在开始订阅状态，不获取历史、切片或录像。已设置的自动同步将恢复。",
+                f"开启 {rec['host']} 的状态记录？仅从现在开始订阅状态，不获取历史、切片或录像。",
             ):
                 self.dispatch(
                     "cloud", {}, lambda _: self.refresh(), "正在连接拓竹云端…"
@@ -1050,8 +1017,8 @@ class Window(QMainWindow):
         dlg.note(
             "换层和同层满 10 秒时保留新画面。仅在本机保存，不改变打印动作。关闭此项后不读取相机或 SD 卡录像。"
         )
-        if rec.get("paused"):
-            dlg.note("开启记录也会恢复已配置的自动同步和本机视觉任务。")
+        if rec.get("paused") and self.info["model"]:
+            dlg.note("开启记录也会恢复已配置的本机视觉任务。")
         if dlg.confirm("验证并开始采集"):
             self.dispatch(
                 "connect",
@@ -1141,184 +1108,16 @@ class Window(QMainWindow):
             return
         self.change_row("review", label=label_key)
 
-    def settings(self):
-        info = self.info
-        dlg = Form(self, "贡献与同步设置")
-        dlg.note("接收方按公钥登记权限。同一公钥可关联本库的历次贡献。")
-        key = dlg.field("本库公钥", info["key"])
-        key.setReadOnly(True)
-        button(
-            dlg.body,
-            "复制公钥",
-            lambda: QApplication.clipboard().setText(info["key"]),
-            "link",
-        )
-        url = dlg.field("接收端地址（仅远程 HTTPS 或本机回环）", info["auto"])
-        model = dlg.field("本机 Ollama 视觉模型（留空关闭）", info["model"])
-        auto = dlg.toggle("仅向指定接收端每分钟自动发送已复核样本、更正和撤回", bool(info["auto"]))
-        vision = dlg.toggle("同时发送视觉模型候选标签", info["vision"])
-        dlg.note(
-            "首次同步包括已符合条件的历史样本。关闭同步不会撤回已送达的数据。排除记录并再次提交可以撤回。"
-        )
-        if info["last_sync"]:
-            dlg.note("上次收到回执  " + local_time(info["last_sync"]))
+    def vision_settings(self):
+        dlg = Form(self, "本机视觉设置")
+        model = dlg.field("本机 Ollama 视觉模型（留空关闭）", self.info["model"])
+        dlg.note("使用本机模型分析已归档的录像，候选结果留在本机供复核。")
         if dlg.confirm("保存设置"):
-            dest = url.text().strip()
-            params = {
-                "url": dest,
-                "enabled": auto.isChecked(),
-                "model": model.text().strip(),
-                "vision": vision.isChecked(),
-            }
-            if params["enabled"] and not confirm(
-                self, f"确认将符合条件的历史和后续样本自动发送至 {dest}？"
-            ):
-                return
-            self.dispatch("auto", params, lambda _: self.refresh(), "正在保存设置…")
-
-    def share(self):
-        dlg = Form(self, "私下交换逐盘明文数据")
-        dlg.note(
-            "仅交给可信接收方，请勿公开。分享筛选后的参数、结果、失败原因、签名公钥和分组摘要。文件名、打印机地址、切片原件和录像留在本机。"
-        )
-        single = dlg.toggle("只处理当前选中记录", False)
-        single.setEnabled(bool(self.row))
-        vision = dlg.toggle("包含视觉模型候选，供单独评估")
-        url = dlg.field("接收端地址（留空则保存离线包）")
-        if self.info["auto"]:
-            button(
-                dlg.body,
-                "填入同步设置中的地址",
-                lambda: url.setText(self.info["auto"]),
-                "link",
-            )
-        dlg.note("默认处理全库，含撤回请求。生成离线包后需自行交给维护者。")
-        if dlg.confirm("预览字段"):
-            params = {
-                "url": url.text().strip(),
-                "vision": vision.isChecked(),
-                "ids": [self.row["id"]] if single.isChecked() and self.row else None,
-            }
             self.dispatch(
-                "preview",
-                params,
-                lambda result: self.preview(params, result["bundle"]),
-                "正在准备贡献包…",
-            )
-
-    def preview(self, params, bundle):
-        if not bundle:
-            QMessageBox.information(
-                self, NAME, "暂无可提交的变更。请先复核实打结果，并确认已匹配切片。"
-            )
-            return
-        dest = params["url"]
-        dlg = Form(self, "确认贡献内容")
-        count = sum(r["data"] is None for r in bundle["records"])
-        dlg.note(
-            f"样本 {len(bundle['records']) - count} 条   ·   撤回 {count} 条   ·   {dest or '仅保存到本机'}"
-        )
-        dlg.preview(json.dumps(bundle, ensure_ascii=False, indent=2))
-        if not dlg.confirm("确认发送" if dest else "保存贡献包"):
-            return
-        params["signature"] = bundle["signature"]
-        if dest:
-            self.dispatch("send", params, self.sent, "正在发送并校验回执…")
-        else:
-            name = self.root / datetime.now().strftime("A1贡献_%Y%m%d_%H%M%S.a1data")
-            path, _ = QFileDialog.getSaveFileName(
-                self, "保存贡献包", str(name), "贡献包 (*.a1data)"
-            )
-            if path:
-                self.dispatch(
-                    "download",
-                    params,
-                    lambda r: self.saved(Path(path), r["bundle"]),
-                    "正在核对样本版本…",
-                )
-
-    def sent(self, result):
-        QMessageBox.information(
-            self, NAME, "发送成功，回执已校验。\n" + result["receipt"][:16]
-        )
-        self.refresh()
-
-    def saved(self, path, bundle):
-        try:
-            save_bundle(path, bundle)
-        except FileExistsError:
-            QMessageBox.warning(self, NAME, "同名文件已存在，请另选文件名。")
-        except (ValueError, OSError):
-            QMessageBox.warning(
-                self, NAME, "无法保存，请检查目录权限和 .a1data 扩展名。"
-            )
-        else:
-            QMessageBox.information(self, NAME, f"贡献包已保存，未上传。\n{path}")
-
-    def import_file(self):
-        path, _ = QFileDialog.getOpenFileName(
-            self, "导入贡献包", str(self.root), "贡献包 (*.a1data)"
-        )
-        if not path:
-            return
-        try:
-            bundle = read_bundle(Path(path))
-        except (ValueError, TypeError, OSError, OverflowError, RecursionError):
-            QMessageBox.warning(
-                self, NAME, "文件不可读、超过 2 MiB，或未通过字段和签名校验。"
-            )
-            return
-        dlg = Form(self, "导入本机接收库")
-        dlg.note(
-            f"签名已验证，共 {len(bundle['records'])} 条。请确认信任此来源，导入时会应用更正与撤回。"
-        )
-        dlg.note("公钥    " + bundle["author"])
-        if dlg.confirm("确认导入"):
-            self.dispatch("import", {"bundle": bundle}, self.imported, "正在导入…")
-
-    def imported(self, r):
-        QMessageBox.information(
-            self,
-            NAME,
-            f"新增 {r['added']}   ·   更新 {r['updated']}   ·   撤回 {r['withdrawn']}   ·   跳过 {r['skipped']}",
-        )
-        self.refresh()
-
-    def pool(self):
-        self.dispatch("pool", {}, self.pool_dialog, "正在统计接收库…")
-
-    def pool_dialog(self, result):
-        dlg = Form(self, "接收库")
-        label(
-            dlg.body,
-            f"已复核 {result['reviewed']} 条   ·   炸单 {result['failures']} 条",
-            "accent",
-        )
-        dlg.note(
-            f"有效贡献 {result['active']} 条，视觉候选 {result['vision']} 条，重复或冲突的人工记录 {result['held']} 条。"
-        )
-        metrics = result["metrics"]
-        score = (
-            f"留组 Brier 分数 {metrics['group_balanced_brier']:.3f}，常数基线 {metrics['constant_group_balanced_brier']:.3f}"
-            if metrics["status"] == "evaluated"
-            else "独立样本不足，暂缓评分"
-        )
-        dlg.note(f"独立刀路 {metrics['toolpath_groups']} 组。{score}")
-        vision = dlg.toggle("导出时包含视觉候选")
-        dlg.note("导出会更新数据目录内的同名 JSONL 文件。")
-        button(dlg.body, "导入贡献包", lambda: dlg.done(2))
-        button(dlg.actions, "导出训练集", dlg.accept, "primary")
-        action = dlg.exec()
-        if action == 2:
-            self.import_file()
-        elif action == QDialog.Accepted:
-            self.dispatch(
-                "export-pool",
-                {"vision": vision.isChecked()},
-                lambda r: QMessageBox.information(
-                    self, NAME, f"已导出 {r['samples']} 条\n{r['file']}"
-                ),
-                "正在导出…",
+                "vision-settings",
+                {"model": model.text().strip()},
+                lambda _: self.refresh(),
+                "正在保存本机视觉设置…",
             )
 
 
@@ -1372,8 +1171,7 @@ def main():
             window.show()
             if frozen and args.wait_ui:
                 updates.select(home, updates.UI, exe)
-            for worker in (dashboard.automatic, dashboard.automatic_vision):
-                threading.Thread(target=worker, args=(root,), daemon=True).start()
+            threading.Thread(target=dashboard.automatic_vision, args=(root,), daemon=True).start()
             app.exec()
             QThreadPool.globalInstance().waitForDone()
     except Exception as exc:  # noqa: BLE001 - a windowed process has no console for startup errors

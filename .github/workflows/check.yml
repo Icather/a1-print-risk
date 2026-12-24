@@ -2,8 +2,6 @@ name: Pipeline checks
 on:
   push:
   pull_request:
-    paths-ignore:
-      - 'dataset/contributions/**'
 permissions:
   contents: read
 env:
@@ -29,5 +27,5 @@ jobs:
       - if: runner.os == 'Windows'
         run: python -m pip install ".[desktop]"
       - run: python -m unittest discover -s tests -v
-      - run: python -m a1risk.public_data check
+      - run: python -m a1risk.dataset_checks check
       - run: python -m a1risk --help

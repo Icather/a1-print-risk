@@ -1,4 +1,4 @@
-"""Loopback-only contribution console. The local session token never goes to the receiver."""
+"""Loopback interface for managing the local print library."""
 
 import argparse
 import base64
@@ -16,29 +16,23 @@ from pathlib import Path
 from . import desktop, privacy, recording
 from . import calibration
 from .annotations import FRAME_PCT, custom_issue, validate_annotation, validate_model
-from .baseline import evaluate, reference_groups
 from .contributions import (
     FINISHED,
-    MAX_BYTES,
     REASONS,
-    author,
     candidate,
     canonical,
     exclude,
     init,
     local_rows,
-    prepare,
-    receive,
-    received_rows,
     review_group,
-    utc,
 )
-from .receiver import deliver, endpoint, export_received
 from .store import LABELS, open_store
 from .vision import Ollama, analyze
 
 WEB = Path(__file__).parent / "web"
-delivery_lock = threading.RLock()
+MAX_REQUEST_BYTES = 2 * 1024 * 1024 + 4096
+POST_ACTIONS = {"summary", "connect", "stop", "vision-settings", "frames", "review", "exclude", "quit"}
+review_lock = threading.Lock()
 
 
 def settings(store):
@@ -86,40 +80,14 @@ def public_row(row):
         "custom_issue": evidence.get("custom_issue") if current else None,
         "onset_frame": evidence.get("onset_frame") if current else None,
         "model_strokes": len((evidence.get("model_marks") or {}).get("strokes", [])) if current else 0,
-        "share_annotation": bool(current and evidence.get("share_annotation")),
         "excluded": bool(row["excluded"]),
         "usable": bool(payload),
         "review_group": review_group(row, payload),
-        "rev": row["rev"] or 0,
         "observation": row["observation"],
         "version": hashlib.sha256(
             canonical([row["toolpath"], row["video"], row["observation"], row["state"], released])
         ).hexdigest(),
     }
-
-
-def submit(store, url, bundle):
-    receipt = deliver(store, url, bundle)
-    configure(store, last_sync=utc(), sync_error="")
-    return receipt
-
-
-def automatic(root):
-    while True:
-        time.sleep(60)
-        if privacy.paused(root):
-            continue
-        try:
-            with delivery_lock, open_store(root) as store:
-                prefs = settings(store)
-                url = prefs.get("auto")
-                if url:
-                    batch = prepare(store, prefs.get("vision") == "yes", url)
-                    if batch and not privacy.paused(root):
-                        submit(store, url, batch)
-        except Exception as exc:
-            with open_store(root) as store:
-                configure(store, sync_error=f"上次同步失败，稍后自动重试。{type(exc).__name__}")
 
 
 def automatic_vision(root):
@@ -205,13 +173,8 @@ def api(store, action, data, *, desktop_preview=False):
             "records": records,
             "calibration": calibration.summary(calibrations, rows, records, live, prefs),
             "recorder": info,
-            "key": author(store),
-            "auto": prefs.get("auto", ""),
-            "vision": prefs.get("vision") == "yes",
-            "last_sync": prefs.get("last_sync"),
-            "error": prefs.get("sync_error") or prefs.get("vision_error"),
+            "error": prefs.get("vision_error"),
             "model": prefs.get("model", ""),
-            "received": sum(1 for _ in received_rows(store)),
         }
     if action == "connect":
         return desktop.start(
@@ -220,57 +183,16 @@ def api(store, action, data, *, desktop_preview=False):
     if action == "stop":
         privacy.pause(store.root)
         return {"stopping": True}
-    if action == "import":
-        return receive(store, data["bundle"], trusted_file=True)
-    if action == "pool":
-        rows = list(received_rows(store))
-        active = store.db.execute("SELECT COUNT(*) FROM inbox WHERE payload IS NOT NULL").fetchone()[0]
-        reviewed = store.db.execute("""SELECT COUNT(*) FROM inbox WHERE payload IS NOT NULL
-            AND json_extract(payload,'$.origin')='human'""").fetchone()[0]
-        return {
-            "active": active,
-            "reviewed": len(rows),
-            "failures": sum(r["target"] for r in rows),
-            "held": reviewed - len(rows),
-            "vision": active - reviewed,
-            "metrics": evaluate(reference_groups(rows)),
-        }
-    if action == "export-pool":
-        return export_received(store, data.get("vision") is True)
-    if action == "auto":
-        model = data.get("model", "").strip()
+    if action == "vision-settings":
+        if not isinstance(data.get("model"), str):
+            raise ValueError("请填写本机视觉模型名称，留空可关闭")
+        model = data["model"].strip()
         if model and model != settings(store).get("model"):
             if "cloud" in model.lower():
                 raise ValueError("请选择本地视觉模型")
             Ollama(model)
-        with delivery_lock:
-            url = endpoint(data["url"]) if data.get("enabled") is True else ""
-            configure(
-                store,
-                auto=url,
-                model=model,
-                vision="yes" if data.get("vision") is True else "no",
-                sync_error="",
-                vision_error="",
-            )
-            return {"auto": url}
-    if action in ("preview", "send", "download"):
-        with delivery_lock:
-            url = endpoint(data["url"]) if data.get("url") else None
-            only = None
-            if data.get("ids") is not None:
-                ids = set(data["ids"])
-                only = {(r["source"], r["run"]) for r in local_rows(store) if rid(r) in ids}
-            bundle = prepare(store, data.get("vision") is True, url, only)
-            if action == "preview":
-                return {"bundle": bundle}
-            if not bundle or not secrets.compare_digest(bundle["signature"], data.get("signature", "")):
-                raise ValueError("样本已变更，请重新预览并确认")
-            if action == "download":
-                return {"bundle": bundle}
-            if not url:
-                raise ValueError("请指定接收端")
-            return submit(store, url, bundle)
+        configure(store, model=model, vision_error="")
+        return {"model": model}
     if action in ("frames", "review", "exclude"):
         row = next((r for r in local_rows(store) if rid(r) == data.get("id")), None)
         if row is None:
@@ -285,7 +207,7 @@ def api(store, action, data, *, desktop_preview=False):
                 if jpeg
             ]
             return {"frames": [data for _, data in frames], "positions": [pct for pct, _ in frames]}
-        with delivery_lock:
+        with review_lock:
             if data.get("version") != public_row(row)["version"]:
                 raise ValueError("该记录已更新，请刷新后重试")
             if action == "exclude":
@@ -339,7 +261,6 @@ def api(store, action, data, *, desktop_preview=False):
                         evidence["model_marks"] = marks
                     elif "model_marks" not in data and public_row(row)["model_strokes"]:
                         evidence["model_marks"] = json.loads(row["evidence"])["model_marks"]
-                    evidence["share_annotation"] = data.get("share_annotation") is True
                     evidence["reason"] = (
                         (note["issues"] or ["other"])[0] if label == "visible_failure" else None
                     )
@@ -372,11 +293,7 @@ class Dashboard(BaseHTTPRequestHandler):
         assets = {
             "/": ("index.html", "text/html"),
             "/app.js": ("app.js", "text/javascript"),
-            "/app.js?v=0.6.0": ("app.js", "text/javascript"),
-            "/app.js?v=0.8.3": ("app.js", "text/javascript"),
-            "/app.js?v=0.8.7": ("app.js", "text/javascript"),
-            "/app.js?v=0.8.9": ("app.js", "text/javascript"),
-            "/app.js?v=0.9.2": ("app.js", "text/javascript"),
+            "/app.js?v=0.9.3": ("app.js", "text/javascript"),
             "/app.css": ("app.css", "text/css"),
         }
         if self.path not in assets or self.headers.get("Host") != self.server.hostport:
@@ -394,17 +311,20 @@ class Dashboard(BaseHTTPRequestHandler):
             )
         ):
             return self.send_error(403)
+        prefix, _, action = self.path.rpartition("/")
+        if prefix != "/api" or action not in POST_ACTIONS:
+            return self.reply(canonical({"error": "未知操作"}), status=404)
         try:
             length = int(self.headers["Content-Length"])
-            if not 0 < length <= MAX_BYTES + 4096:
+            if not 0 < length <= MAX_REQUEST_BYTES:
                 raise ValueError("请求大小超限")
             data = json.loads(self.rfile.read(length))
-            if self.path == "/api/quit":
+            if action == "quit":
                 threading.Thread(target=self.server.shutdown, daemon=True).start()
                 response = {"stopped": True}
             else:
                 with open_store(self.server.root) as store:
-                    response = api(store, self.path.removeprefix("/api/"), data)
+                    response = api(store, action, data)
             self.reply(canonical(response))
         except ValueError as exc:
             self.reply(canonical({"error": str(exc)[:240]}), status=400)
@@ -463,7 +383,6 @@ def main():
                         webbrowser.open(server.url)
 
             threading.Thread(target=reopen, daemon=True).start()
-        threading.Thread(target=automatic, args=(root,), daemon=True).start()
         threading.Thread(target=automatic_vision, args=(root,), daemon=True).start()
         server.serve_forever()
 

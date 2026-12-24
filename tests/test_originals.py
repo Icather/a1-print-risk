@@ -74,7 +74,7 @@ class OriginalTests(unittest.TestCase):
                 return "test-link"
             submit.side_effect = check
             self.assertEqual(o.publish(self.s, None, self.plan, ("abc", 1), consent=True), "test-link")
-        self.assertEqual(self.db.execute("SELECT count(*) FROM deliveries").fetchone()[0], 0)
+        self.assertIsNone(self.db.execute("SELECT 1 FROM sqlite_master WHERE name='deliveries'").fetchone())
 
     def test_no_authorization_or_changed_data(self):
         with patch("a1risk.originals_github.submit") as submit:

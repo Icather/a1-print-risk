@@ -1,4 +1,4 @@
-"""Shared Qt widgets and artwork for the portable contribution client."""
+"""Shared Qt widgets and artwork for the portable desktop client."""
 
 from PySide6.QtCore import QPointF, QRectF, Qt
 from PySide6.QtGui import QColor, QPainter, QPen, QPixmap, QPolygonF
@@ -9,7 +9,6 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QLineEdit,
-    QPlainTextEdit,
     QPushButton,
     QVBoxLayout,
 )
@@ -129,14 +128,6 @@ class Form(QDialog):
         item.setChecked(checked)
         self.body.addWidget(item)
         return item
-
-    def preview(self, text):
-        area = QPlainTextEdit()
-        area.setPlainText(text)
-        area.setReadOnly(True)
-        area.setMinimumHeight(195)
-        self.body.addWidget(area, 1)
-        self.resize(625, 480)
 
     def confirm(self, title):
         button(self.actions, title, self.accept, "primary").setDefault(True)

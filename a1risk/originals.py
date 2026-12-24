@@ -113,7 +113,7 @@ def preview(store, selected=None):
         timing = [{k: f[k] for k in ("layer", "total", "time", "speed_pct", "gap") if k in f}
                   for f in json.loads(timeline[0])] if timeline else []
         item = {k: row[k] for k in ("started", "ended", "state", "plate", "toolpath", "origin", "label")}
-        item.update(id=rid(row), sample=row["sample"], revision=row["rev"],
+        item.update(id=rid(row),
                     training_eligible=c.review_group(row, c.candidate(row)[0]) == "ready",
                     package=sliced and sliced[0], model=model and model[0],
                     features=json.loads(row["features"] or "null"), layer_events=events,

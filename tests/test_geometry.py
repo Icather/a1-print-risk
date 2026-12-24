@@ -139,7 +139,6 @@ class GeometryTests(unittest.TestCase):
                 "confirmed_without_video": True,
                 "label": "visible_failure",
                 "annotation": {"issues": ["spaghetti"], "layer": 2, "regions": []},
-                "share_annotation": True,
                 "model_marks": marks,
             },
         )
