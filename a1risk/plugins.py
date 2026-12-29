@@ -1,4 +1,5 @@
 """Versioned local extensions. Reading an archive never executes its code."""
+
 from __future__ import annotations
 
 import hashlib
@@ -15,7 +16,8 @@ import zipfile
 from dataclasses import dataclass
 from pathlib import Path
 
-API = 1
+API = 2
+GLYPHS = {"puzzle", "layers", "send", "grid", "chart", "box", "tune", "book", "clock", "check"}
 MAX_SIZE = 8 * 1024 * 1024
 ID = re.compile(r"[a-z][a-z0-9_]{2,47}")
 MODULE = re.compile(r"plugin/([a-z_][a-z0-9_]*)\.py")
@@ -29,8 +31,11 @@ def user_plugins():
 
 
 def _check_id(value):
-    if (not isinstance(value, str) or not ID.fullmatch(value)
-            or re.fullmatch(r"con|aux|nul|prn|lpt\d|com\d", value)):
+    if (
+        not isinstance(value, str)
+        or not ID.fullmatch(value)
+        or re.fullmatch(r"con|aux|nul|prn|lpt\d|com\d", value)
+    ):
         raise ValueError("插件标识无效")
     return value
 
@@ -66,6 +71,7 @@ class Package:
 
 class _Loader(importlib.abc.MetaPathFinder, importlib.abc.Loader):
     """Only import the exact, approved bytes. Never extract files or extend sys.path."""
+
     def __init__(self, name, sources):
         self.name = name
         self.sources = {name if k == "__init__" else name + "." + k: v for k, v in sources.items()}
@@ -79,8 +85,10 @@ class _Loader(importlib.abc.MetaPathFinder, importlib.abc.Loader):
 
     def exec_module(self, module):
         module.__file__ = f"<{module.__name__}>"
-        exec(compile(self.sources[module.__name__], module.__file__, "exec", dont_inherit=True),
-             module.__dict__)
+        exec(
+            compile(self.sources[module.__name__], module.__file__, "exec", dont_inherit=True),
+            module.__dict__,
+        )
 
 
 def parse(raw):
@@ -94,9 +102,13 @@ def parse(raw):
             sources, manifest, seen = {}, None, set()
             for i in files:
                 name = i.filename
-                if (name in seen or i.orig_filename != name or i.flag_bits & 1
-                        or i.compress_type not in (zipfile.ZIP_DEFLATED, zipfile.ZIP_STORED)
-                        or (i.external_attr >> 16) & 0o170000 not in (0, 0o100000)):
+                if (
+                    name in seen
+                    or i.orig_filename != name
+                    or i.flag_bits & 1
+                    or i.compress_type not in (zipfile.ZIP_DEFLATED, zipfile.ZIP_STORED)
+                    or (i.external_attr >> 16) & 0o170000 not in (0, 0o100000)
+                ):
                     raise ValueError("插件包包含重名、链接或不支持的条目")
                 seen.add(name)
                 if name == "plugin.json" and i.file_size <= 8192:
@@ -109,17 +121,52 @@ def parse(raw):
         raise ValueError("插件包损坏") from exc
     if not isinstance(manifest, dict) or ENTRY not in seen:
         raise ValueError("缺少插件清单或入口")
-    if set(manifest) != {"api", "id", "name", "version", "description"}:
-        raise ValueError("插件清单字段有误")
-    if type(manifest["api"]) is not int or manifest["api"] != API:
+    base = {"api", "id", "name", "version", "description"}
+    version = manifest.get("api")
+    if type(version) is not int or version not in (1, API):
         raise ValueError("此插件需要其他版本的接口")
+    if set(manifest) != (base if version == 1 else base | {"ui"}):
+        raise ValueError("插件清单字段有误")
+    if version == 2:
+        ui = manifest["ui"]
+        if not isinstance(ui, dict) or not set(ui) <= {"icon", "order", "prediction", "formats"}:
+            raise ValueError("请检查插件工作区配置")
+        if not isinstance(ui.get("icon"), str) or ui["icon"] not in GLYPHS:
+            raise ValueError("请选择支持的入口图标")
+        rank = ui.get("order", 100)
+        if type(rank) is not int or not 0 <= rank <= 9999:
+            raise ValueError("请填写有效的导航顺序")
+        if "prediction" in ui:
+            value = ui["prediction"]
+            if (
+                not isinstance(value, str)
+                or not value.strip()
+                or not value.isprintable()
+                or len(value) > 16
+                or any(c in value for c in "<>&")
+            ):
+                raise ValueError("预测页按钮名称无效")
+        if "formats" in ui and (
+            "prediction" not in ui
+            or not isinstance(ui["formats"], list)
+            or not 1 <= len(ui["formats"]) <= 2
+            or any(v not in (".3mf", ".gcode") for v in ui["formats"])
+        ):
+            raise ValueError("预测页文件类型无效")
     _check_id(manifest["id"])
-    if not isinstance(manifest["version"], str) or not re.fullmatch(r"\d{1,5}\.\d{1,5}\.\d{1,5}", manifest["version"], re.ASCII):
+    if not isinstance(manifest["version"], str) or not re.fullmatch(
+        r"\d{1,5}\.\d{1,5}\.\d{1,5}", manifest["version"], re.ASCII
+    ):
         raise ValueError("插件版本号无效")
     for field, limit in (("name", 32), ("description", 180)):
         value = manifest[field]
-        if (not isinstance(value, str) or not value.strip() or not value.isprintable()
-                or len(value) > limit or any(c in value for c in "<>&")):
+        if (
+            not isinstance(value, str)
+            or not value.strip()
+            or not value.isprintable()
+            or len(value) > limit
+            or any(c in value for c in "<>&")
+        ):
             raise ValueError("插件名称或说明无效")
     return Package(manifest, hashlib.sha256(raw).hexdigest(), raw, sources)
 
@@ -156,8 +203,12 @@ class Registry:
 
     def _record(self, key):
         record = json.loads((self.root / (_check_id(key) + ".json")).read_text(encoding="utf-8"))
-        if (not isinstance(record, dict) or type(record.get("enabled")) is not bool
-                or not re.fullmatch("[0-9a-f]{64}", str(record.get("digest")))):
+        if (
+            not isinstance(record, dict)
+            or type(record.get("enabled")) is not bool
+            or not isinstance(record.get("digest"), str)
+            or not re.fullmatch("[0-9a-f]{64}", record["digest"])
+        ):
             raise ValueError("安装记录损坏")
         return record
 

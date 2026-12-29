@@ -33,7 +33,6 @@ from PySide6.QtWidgets import (
     QMenu,
     QMessageBox,
     QSizePolicy,
-    QStackedWidget,
     QSystemTrayIcon,
     QWidget,
 )
@@ -52,6 +51,7 @@ from .github_ui import GitHubDialog
 from .layer_ui import LayerHistory
 from .prediction_ui import Prediction
 from .plugin_ui import Extensions
+from .workspace_ui import SideRail, WorkspaceStack
 from .replay_ui import Replay, clip_for_row
 from .store import open_store
 from .video_cleanup_ui import clean_videos
@@ -188,24 +188,25 @@ class Window(QMainWindow):
         self.setWindowIcon(QIcon(artwork(True)))
         self.setMinimumSize(840, 570)
         bounds = self.screen().availableGeometry()
-        self.resize(min(1100, bounds.width() - 50), min(775, bounds.height() - 65))
+        self.resize(min(1270, bounds.width() - 50), min(830, bounds.height() - 65))
         base = QWidget()
         base.setObjectName("base")
         self.setCentralWidget(base)
         root_box = layout(base, gap=0)
         top = card(root_box, "bar", horizontal=True, margin=13)
-        top.setContentsMargins(24, 13, 24, 13)
+        top.setContentsMargins(18, 10, 18, 10)
         label(top, "").setPixmap(
-            artwork(True).scaled(76, 76, Qt.KeepAspectRatio, Qt.SmoothTransformation)
+            artwork(True).scaled(60, 60, Qt.KeepAspectRatio, Qt.SmoothTransformation)
         )
         label(top, NAME, "brand")
-        self.review_tab = button(top, "结果标注", lambda: self.switch(False), "tab")
-        self.predict_tab = button(top, "炸单预测", lambda: self.switch(True), "tab")
-        for tab in (self.review_tab, self.predict_tab):
-            tab.setCheckable(True)
+        self.rail = SideRail()
+        self.review_tab = self.rail.add("结果标注", "check", lambda: self.switch(False))
+        self.predict_tab = self.rail.add("炸单预测", "chart", lambda: self.switch(True))
         self.review_tab.setChecked(True)
         self.calibration_dialog = None
-        self.calibration_btn = button(top, "校准助手", self.show_calibration, "tab")
+        self.calibration_btn = self.rail.add("校准助手", "tune", self.show_calibration, page=False)
+        self.rail.finish()
+        self.rail.adapt(self.width())
         top.addStretch()
         self.record_btn = button(top, "记录已关", self.toggle_recording, "tab")
         self.record_btn.setCheckable(True)
@@ -217,13 +218,16 @@ class Window(QMainWindow):
         button(top, "释放空间", self.clean_recordings, "good").setToolTip(
             "管理所有设备的本地录像，选择并确认后才会删除"
         )
-        button(top, "GitHub 贡献", self.github, "primary")
-        body = layout(gap=12)
-        body.setContentsMargins(24, 15, 24, 10)
-        root_box.addLayout(body, 1)
+        button(top, "GitHub 贡献", self.github, "good")
+        work = layout(horizontal=True, gap=0)
+        root_box.addLayout(work, 1)
+        work.addWidget(self.rail)
+        body = layout(gap=10)
+        body.setContentsMargins(18, 14, 18, 8)
+        work.addLayout(body, 1)
         self.warning = label(body, "", "warn", True)
         self.warning.hide()
-        self.pages = QStackedWidget()
+        self.pages = WorkspaceStack()
         body.addWidget(self.pages, 1)
         self.welcome()
         self.workspace()
@@ -235,8 +239,8 @@ class Window(QMainWindow):
         self.stream_btn = button(bottom, "开启串流", self.toggle_stream, "link")
         self.stream_btn.hide()
         self.cameras.changed.connect(self.update_stream_button)
-        self.plugin_btn = button(bottom, "插件", lambda: None, "link")
-        self.extensions = Extensions(self, self.plugin_btn)
+        self.plugin_btn = self.rail.manage
+        self.extensions = Extensions(self, self.plugin_btn, rail=self.rail)
         self.upgrade = button(bottom, "独立升级", self.upgrade_dialog, "link")
         self.upgrade.setToolTip("只升级界面，进行中的采集与录像归档不受影响")
         self.connect_btn = button(bottom, "连接打印机", self.pair, "link")
@@ -284,9 +288,10 @@ class Window(QMainWindow):
             self.cameras.toggle(self, self.root, self.info["recorder"]["running"])
 
     def switch(self, predicting):
+        self.extensions.leave()
         self.review_tab.setChecked(not predicting)
         self.predict_tab.setChecked(predicting)
-        self.pages.setCurrentIndex(2 if predicting else int(bool(self.info["records"])))
+        self.pages.setCurrentIndex(2 if predicting else int(bool((self.info or {}).get("records"))))
         if predicting:
             QTimer.singleShot(0, self.prediction.scale_preview)
 
@@ -456,6 +461,8 @@ class Window(QMainWindow):
             )
         ):
             return
+        if not self.extensions.shutdown():
+            return
         self.exiting = True
         self.replay.reset()
         self.close()
@@ -532,7 +539,7 @@ class Window(QMainWindow):
         dlg.exec()
 
     def close_for_upgrade(self, ready):
-        if ready:
+        if ready and self.extensions.shutdown():
             self.exiting = True
             self.replay.reset()
             self.close()
@@ -590,6 +597,10 @@ class Window(QMainWindow):
         self.info = info
         cal = info["calibration"]
         self.calibration_btn.setText("校准助手 · 待复查" if cal["due"] else "校准助手")
+        self.calibration_btn.setAccessibleName(self.calibration_btn.text())
+        self.calibration_btn.caption = "校准助手"
+        self.calibration_btn.badge = "!" if cal["due"] else ""
+        self.calibration_btn.update()
         self.calibration_btn.setToolTip(
             "已达到自定复查条件" if cal["due"] else "查看校准历史、校准后首盘与复查提醒"
         )
@@ -625,7 +636,7 @@ class Window(QMainWindow):
             QTimer.singleShot(1000, self.refresh)
         self.warning.setText(info["error"] or rec["error"] or "")
         self.warning.setVisible(bool(self.warning.text()))
-        if not self.predict_tab.isChecked():
+        if self.review_tab.isChecked() and not self.extensions.active:
             self.pages.setCurrentIndex(int(bool(records)))
         if not records:
             self.step.setText("设备采集中" if running else "准备采集")
@@ -881,6 +892,8 @@ class Window(QMainWindow):
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
+        if hasattr(self, "rail"):
+            self.rail.adapt(self.width())
         self.scale_photo()
 
     def github(self):

@@ -30,8 +30,10 @@ class Prediction(QWidget):
         title = layout(horizontal=True)
         main.addLayout(title)
         label(title, "炸单预测", "title")
-        label(title, "开打前  ·  仅读取切片，不会发单", "muted")
+        self.intro = label(title, "开打前  ·  仅读取切片，不会发单", "muted")
         title.addStretch()
+        self.plugin_actions = layout(horizontal=True, gap=6)
+        title.addLayout(self.plugin_actions)
         self.retry = button(title, "重新分析", lambda: self.load(self.path))
         self.retry.hide()
         button(title, "选择切片", self.choose, "primary")
@@ -123,6 +125,8 @@ class Prediction(QWidget):
         self.path = Path(path)
         self.requested_plate = plate
         self.results.hide()
+        if hasattr(self.window, "extensions"):
+            self.window.extensions.update_prediction()
         self.blank.show()
         self.retry.hide()
         self.window.dispatch("forecast", {"path": self.path}, self.loaded, "正在校验切片与历史记录…")
@@ -145,6 +149,8 @@ class Prediction(QWidget):
         self.retry.show()
         self.blank.hide()
         self.results.show()
+        if hasattr(self.window, "extensions"):
+            self.window.extensions.update_prediction()
         self.render()
 
     def render(self):
