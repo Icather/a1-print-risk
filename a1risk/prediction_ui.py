@@ -119,8 +119,9 @@ class Prediction(QWidget):
             event.acceptProposedAction()
             self.load(Path(event.mimeData().urls()[0].toLocalFile()))
 
-    def load(self, path):
+    def load(self, path, *, plate=None):
         self.path = Path(path)
+        self.requested_plate = plate
         self.results.hide()
         self.blank.show()
         self.retry.hide()
@@ -128,6 +129,9 @@ class Prediction(QWidget):
 
     def loaded(self, data):
         previous = self.plates.currentData() if self.data and self.data["name"] == data["name"] else None
+        if getattr(self, "requested_plate", None) in data["plates"]:
+            previous = self.requested_plate
+        self.requested_plate = None
         self.data = data
         self.plates.blockSignals(True)
         self.plates.clear()

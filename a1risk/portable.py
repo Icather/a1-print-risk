@@ -51,6 +51,7 @@ from .forecast import forecast
 from .github_ui import GitHubDialog
 from .layer_ui import LayerHistory
 from .prediction_ui import Prediction
+from .plugin_ui import Extensions
 from .replay_ui import Replay, clip_for_row
 from .store import open_store
 from .video_cleanup_ui import clean_videos
@@ -234,6 +235,8 @@ class Window(QMainWindow):
         self.stream_btn = button(bottom, "开启串流", self.toggle_stream, "link")
         self.stream_btn.hide()
         self.cameras.changed.connect(self.update_stream_button)
+        self.plugin_btn = button(bottom, "插件", lambda: None, "link")
+        self.extensions = Extensions(self, self.plugin_btn)
         self.upgrade = button(bottom, "独立升级", self.upgrade_dialog, "link")
         self.upgrade.setToolTip("只升级界面，进行中的采集与录像归档不受影响")
         self.connect_btn = button(bottom, "连接打印机", self.pair, "link")
@@ -1125,6 +1128,7 @@ def main():
     parser = argparse.ArgumentParser(description=NAME)
     parser.add_argument("--data", type=Path, default=default_root())
     parser.add_argument("--clean-videos", action="store_true", help="仅打开本地录像清理窗口")
+    parser.add_argument("--open-plugin", metavar="ID", help="在新主窗口中打开已启用的本机插件")
     parser.add_argument("--wait-ui", type=int, default=0, help=argparse.SUPPRESS)
     args = parser.parse_args()
     root = args.data.resolve()
@@ -1135,7 +1139,10 @@ def main():
         try:
             target = updates.selected(home, updates.UI)
             if target != exe:
-                updates.start_interface(target, root)
+                if args.open_plugin:
+                    updates.start_interface(target, root, plugin=args.open_plugin)
+                else:
+                    updates.start_interface(target, root)
                 return
         except (OSError, ValueError):
             pass  # The original portable program remains usable if the update was moved.
@@ -1169,6 +1176,8 @@ def main():
                 init(store)
             window = Window(root)
             window.show()
+            if args.open_plugin:
+                QTimer.singleShot(0, lambda: window.extensions.launch(args.open_plugin))
             if frozen and args.wait_ui:
                 updates.select(home, updates.UI, exe)
             threading.Thread(target=dashboard.automatic_vision, args=(root,), daemon=True).start()

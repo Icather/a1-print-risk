@@ -32,4 +32,7 @@ build/
 *.key
 *.stl
 *.zip
+*.a1plugin
+插件数据/
+本机插件/
 *.db-*

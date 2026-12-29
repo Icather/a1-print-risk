@@ -200,8 +200,10 @@ def stage(path, home, current):
         raise ValueError("更新包损坏，请重新下载") from exc
 
 
-def start_interface(exe, root, wait_pid=0):
+def start_interface(exe, root, wait_pid=0, *, plugin=None):
     cmd = [str(exe), "--data", str(root)]
+    if plugin:
+        cmd.extend(["--open-plugin", plugin])
     if wait_pid:
         cmd += ["--wait-ui", str(wait_pid)]
     return subprocess.Popen(
