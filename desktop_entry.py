@@ -1,7 +1,9 @@
 import sys
 
 if __name__ == "__main__":
-    if "--cloud-record" in sys.argv:
+    if "--ai" in sys.argv or "--mcp" in sys.argv:
+        from a1risk.ai_protocol import main
+    elif "--cloud-record" in sys.argv:
         sys.argv.remove("--cloud-record")
         from a1risk.bambu_cloud import main
     elif "--record" in sys.argv:

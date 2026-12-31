@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from pathlib import Path
 from urllib.parse import urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 from time import monotonic
@@ -17,6 +18,7 @@ class Release:
     repository: str
     filename: str
     digest: str
+    bundled: Path | None = None
 
     @property
     def key(self):
@@ -24,6 +26,8 @@ class Release:
 
     @property
     def source(self):
+        if self.bundled:
+            return "https://github.com/" + self.repository
         return "https://github.com/" + self.repository + "/releases/tag/v" + self.manifest["version"]
 
     @property
@@ -54,7 +58,19 @@ class Release:
 
 
 def catalog():
-    return [Release(**record) for record in OFFERS]
+    releases = []
+    for record in OFFERS:
+        offer = Release(**record)
+        path = Path(__file__).resolve().parent / "bundled" / (offer.key + ".a1plugin")
+        if path.is_file():
+            try:
+                pkg = plugins.inspect_package(path)
+                if pkg.key == offer.key and pkg.manifest["api"] == 2:
+                    offer = Release(pkg.manifest, offer.repository, path.name, pkg.digest, path)
+            except (ValueError, OSError):
+                pass
+        releases.append(offer)
+    return releases
 
 
 def _validate(url):
@@ -76,6 +92,8 @@ class _ReleaseRedirects(HTTPRedirectHandler):
 
 def download(release):
     """Keep the package in memory until its digest is verified and the user approves installation."""
+    if release.bundled:
+        return release.verify(plugins.inspect_package(release.bundled).raw)
     _validate(release.url)
     req = Request(
         release.url, headers={"Accept": "application/octet-stream", "User-Agent": "A1PrintRisk-Desktop"}

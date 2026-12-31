@@ -16,7 +16,7 @@ class Viewer(QDialog):
         super().__init__(parent)
         self.path, self.lock = path, lock
         self.stream = IdleStream(path, running)
-        self.pix = None
+        self.pix = self.frame_received = None
         self.resize(680, 515)
         self.setMinimumSize(420, 325)
         box = layout(self, margin=16, gap=10)
@@ -42,7 +42,7 @@ class Viewer(QDialog):
     def release(self):
         self.stream.stop()
         self.timer.stop()
-        self.pix = None
+        self.pix = self.frame_received = None
         self.picture.clear()
         if self.lock.isLocked():
             self.lock.unlock()
@@ -57,10 +57,11 @@ class Viewer(QDialog):
             self.stopped.emit()
             return
         if frame:
-            data, stamp = frame
+            data, stamp, received = frame
             pix = QPixmap()
             if pix.loadFromData(data, "JPG"):
                 self.pix = pix
+                self.frame_received = received
                 self.scale()
                 self.status.setText(f"正在串流  ·  {pix.width()} × {pix.height()}  ·  {stamp}")
         elif not self.pix:
@@ -95,7 +96,7 @@ class Cameras(QObject):
         btn.setToolTip("关闭此设备的临时预览" if opened else
                        reason or "仅在设备空闲时查看相机。不保存、不上传，不改变记录开关。")
 
-    def toggle(self, parent, path, running):
+    def toggle(self, parent, path, running, *, interactive=True):
         previous = self.windows.get(path)
         if previous:
             opened = not previous.stream.done.is_set()
@@ -105,13 +106,18 @@ class Cameras(QObject):
         reason = unavailable(path, desktop.state(path), running)
         if reason:
             self.changed.emit()
+            if not interactive:
+                raise ValueError(reason)
             QMessageBox.information(parent, "摄像头串流", reason)
             return
         lock = QLockFile(str(path / "空闲相机.lock"))
         lock.setStaleLockTime(0)
         if not lock.tryLock(0):
             self.changed.emit()
-            QMessageBox.information(parent, "摄像头串流", "这台设备的串流已在其他窗口打开，或无法锁定设备目录。")
+            reason = "这台设备的串流已在其他窗口打开，或无法锁定设备目录。"
+            if not interactive:
+                raise ValueError(reason)
+            QMessageBox.information(parent, "摄像头串流", reason)
             return
         viewer = Viewer(parent, path, running, lock)
         self.windows[path] = viewer

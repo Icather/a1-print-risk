@@ -211,7 +211,7 @@ def start_interface(exe, root, wait_pid=0, *, plugin=None):
     )
 
 
-def handoff(pid, home, exe):
+def handoff(pid, home, exe, *, background_root=None):
     """Check the new UI has loaded before the old one releases its per-library lock."""
     import psutil
 
@@ -226,7 +226,18 @@ def handoff(pid, home, exe):
     ready = home / f".界面就绪-{os.getpid()}"
     ready.write_text("ready", encoding="ascii")
     try:
-        old.wait(60)
+        if background_root is None:
+            old.wait(60)
+        else:
+            from .ai_updates import resume_state
+            deadline = time.monotonic() + 60
+            while True:
+                try:
+                    old.wait(0.3)
+                    break
+                except psutil.TimeoutExpired:
+                    if time.monotonic() >= deadline or not resume_state(background_root, pid, exe):
+                        raise
     except psutil.TimeoutExpired as exc:
         raise ValueError("旧界面仍在使用，保留原版本。采集器未更改。") from exc
     finally:

@@ -198,15 +198,17 @@ def preview(store, selected=None, *, progress=None, cancelled=None):
     return Plan(info + json.dumps(json.loads(index), indent=2, ensure_ascii=False), batch, index, (), snapshot)
 
 
-def publish(store, selected, plan, identity, *, consent=False):
+def publish(store, selected, plan, identity, *, consent=False, progress=None):
     from . import originals_github
     if consent is not True or not identity or type(plan) is not Plan or plan.files:
         raise ValueError("训练表需单独核对账号、预览并授权")
     decode(plan.index, c.author(store))
-    _, current = _sources(store, selected, check=True)
+    entries, current = _sources(store, selected, check=True)
     if current != plan.snapshot or plan.batch != _batch(store, current, plan.index):
         raise ValueError("记录或预览已变更，请刷新后重新授权")
     with tempfile.TemporaryDirectory() as tmp:
         dest = Path(tmp)
         o._seal(store, plan, dest, kind=o.TRAINING)
-        return originals_github.submit(dest, plan.batch, identity, training=True)
+        link = originals_github.submit(dest, plan.batch, identity, training=True, progress=progress)
+        c.save_receipts(store, [rid(row) for row, *_ in entries], "training", plan.batch, link)
+        return link

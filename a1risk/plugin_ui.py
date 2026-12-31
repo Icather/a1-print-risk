@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
+import time
 
 from PySide6.QtCore import (
     Qt,
     QTimer,
     QFileSystemWatcher,
+    QLockFile,
     QSize,
     QObject,
     QThreadPool,
@@ -27,7 +30,6 @@ from PySide6.QtWidgets import (
     QLineEdit,
     QMenu,
     QMessageBox,
-    QPushButton,
     QScrollArea,
     QSizePolicy,
     QVBoxLayout,
@@ -36,6 +38,7 @@ from PySide6.QtWidgets import (
 
 from . import desktop, plugin_catalog, plugins, recording
 from .forecast import forecast
+from .motion import ActionButton
 from .workspace_ui import ACCENT, COLORS, Switch, glyph, icon
 from .store import open_store
 
@@ -46,8 +49,11 @@ class PluginContext:
         self.api = api
         self._manager = manager
         self.window = window
-        self.profile_dir = Path(window.root)
         self.data_dir = desktop.home(self.profile_dir) / "插件数据" / plugins._check_id(key)
+
+    @property
+    def profile_dir(self):
+        return Path(self.window.root)
 
     def available(self, key):
         """Report whether the current OS user has enabled a workspace."""
@@ -79,7 +85,8 @@ class PluginContext:
 
     def profiles(self):
         items = []
-        for root in desktop.profiles(self.profile_dir):
+        active = self.profile_dir
+        for root in desktop.profiles(active):
             try:
                 live = desktop.state(root)
                 updated = (root / "连续采集.json").stat().st_mtime
@@ -92,7 +99,7 @@ class PluginContext:
                 {
                     "path": root,
                     "alias": desktop.profile_alias(root),
-                    "active": root == self.profile_dir,
+                    "active": root == active,
                     "host": live.get("host") or desktop.profile_host(root) or "",
                     "source": live.get("source", ""),
                     "stage": live.get("stage", ""),
@@ -115,6 +122,26 @@ class PluginContext:
         if live.get("stage") != "printing" or not live.get("run"):
             return None
         return recording.latest_preview(root, live, pixels=True)
+
+    def open_idle_camera(self, queue_device_id):
+        """Explicit UI action or approved camera request only. No frame bytes leave the viewer."""
+        from .ai_devices import _camera_open
+
+        result = _camera_open(self.window, {"queue_device_id": queue_device_id})
+        return {k: result[k] for k in ("preview_open", "frame_ready", "frame_age_ms", "stream_state", "reason")}
+
+    def paint_idle_camera(self, profile, label):
+        """Mirror only an already open, fresh local stream onto its device card. Never connect."""
+        from .ai_devices import FRAME_MAX_AGE_MS
+
+        viewer = self.window.cameras.windows.get(profile)
+        if not viewer or viewer.stream.done.is_set() or viewer.pix is None or viewer.frame_received is None:
+            return False
+        if not 0 <= (time.monotonic() - viewer.frame_received) * 1000 <= FRAME_MAX_AGE_MS:
+            return False
+        label.setPixmap(viewer.pix.scaled(max(175, label.width() - 4), 132, Qt.KeepAspectRatio, Qt.SmoothTransformation))
+        label.setToolTip("空闲实时串流 · 看完请关闭串流窗口")
+        return True
 
     def selection(self):
         view = self.window.prediction
@@ -168,12 +195,12 @@ def _line(parent, spacing=10):
 
 
 def _btn(row, text, fn, key="", symbol=None):
-    w = QPushButton(text)
+    w = ActionButton(text)
     w.setObjectName(key)
     w.setCursor(Qt.PointingHandCursor)
     w.clicked.connect(lambda: fn())
     if symbol:
-        w.setIcon(icon(symbol, "white" if key == "installLocal" else ACCENT))
+        w.setIcon(icon(symbol, "#171a22" if key == "installLocal" else ACCENT))
         w.setIconSize(QSize(17, 17))
     row.addWidget(w)
     return w
@@ -207,36 +234,32 @@ class Manager(QWidget):
         self.setObjectName("pluginManager")
         self.setStyleSheet("""
             QWidget#pluginManager {background:transparent;}
-            QLabel { color:#203844; font-size:13px; background:transparent; }
-            QLabel#heading {font-size:25px;font-weight:700;color:#102e39;}
-            QLabel#hint {color:#617987;font-size:13px;}
-            QLabel#count {color:#577180;font-size:12px;}
-            QLabel#name {font-size:16px;font-weight:600;color:#173440;}
-            QLabel#version {background:#eff3f7;color:#567080;border-radius:5px;padding:3px 7px;font-size:12px;}
-            QLabel#small {font-size:12px;color:#6c8290;}
-            QLabel#state {color:#087861;font-size:12px;font-weight:600;}
-            QLabel#broken {color:#ad5026;font-weight:600;}
-            QLabel#feedback {color:#086657;background:#e0f5ee;border-radius:8px;padding:9px 12px;}
-            QFrame#entry {background:#fff;border:1px solid #dce6eb;border-radius:14px;}
-            QFrame#entry:hover {border-color:#b2cec8;}
-            QFrame#strip {background:#e6edf1;border:0;}
-            QPushButton {padding:7px 14px;font-size:13px;border-radius:8px;min-height:18px;}
-            QPushButton#installLocal {font-size:14px;background:#087968;color:white;border:1px solid #087968;
-                font-weight:600;padding:9px 15px;border-radius:9px;}
-            QPushButton#installLocal:hover {background:#006553;}
-            QPushButton#filter {border:0;background:transparent;padding:7px 13px;color:#536d7c;}
-            QPushButton#filter:checked {background:#dcefe9;color:#006453;font-weight:600;}
-            QPushButton#filter:hover {background:#e6eeef;}
-            QPushButton#open {border-color:#c6dfd9;color:#006f60;background:#f7fcfb;font-weight:600;}
-            QPushButton#open:hover {background:#e1f3ee;}
+            QLabel {color:#d8dbe3;font-size:13px;background:transparent;}
+            QLabel#heading {font-size:23px;font-weight:700;color:#e6e8ed;}
+            QLabel#hint, QLabel#count, QLabel#small {color:#a1a6b1;}
+            QLabel#count, QLabel#small {font-size:12px;}
+            QLabel#name {font-size:16px;font-weight:600;color:#e6e8ed;}
+            QLabel#version {background:#232933;color:#b7c3d6;border-radius:4px;padding:3px 7px;
+                font-family:"Cascadia Mono","Consolas","Microsoft YaHei UI";font-size:12px;}
+            QLabel#state {color:#aec0dd;font-size:12px;font-weight:600;}
+            QLabel#broken {color:#d1ab78;font-weight:600;}
+            QLabel#feedback {color:#e0e9f5;background:#2c3443;border-radius:5px;padding:9px 12px;}
+            QFrame#entry {background:#191a1e;border:1px solid #303238;border-radius:7px;}
+            QFrame#entry:hover {border-color:#505965;}
+            QFrame#strip {background:#303238;border:0;}
+            QPushButton {padding:7px 14px;font-size:13px;min-height:18px;}
+            QPushButton#installLocal {font-size:14px;background:#dfe5ee;color:#171a22;border-color:#dfe5ee;
+                font-weight:600;padding:8px 15px;}
+            QPushButton#installLocal:hover {background:#f1f4f9;}
+            QPushButton#filter {border:0;background:transparent;padding:7px 13px;color:#aeb9c8;}
+            QPushButton#filter:hover, QPushButton#more:hover, QPushButton#repo:hover {background:#292f39;}
+            QPushButton#filter:checked {background:#2c3443;color:#d5deec;font-weight:600;}
+            QPushButton#open {border-color:#414c60;color:#aec0dd;background:#282e3a;font-weight:600;}
+            QPushButton#open:hover {background:#353f50;}
             QPushButton#more {border:0;background:transparent;padding:7px;}
-            QPushButton#more:hover {background:#edf4f7;}
-            QPushButton#repo {border:0;background:transparent;color:#48637b;font-size:12px;padding:5px 3px;}
-            QPushButton#repo:hover {background:#eff5f7;color:#057463;}
-            QPushButton#open:disabled {background:#f1f5f6;color:#6f838a;border-color:#e0e7ea;}
-            QLineEdit {background:white;border:1px solid #dbe5ea; border-radius:8px;padding:7px 8px;
-                font-size:13px;selection-background-color:#087968;}
-            QLineEdit:focus {border:1px solid #41a08c;}
+            QPushButton#repo {border:0;background:transparent;color:#afbbcc;font-size:12px;padding:5px 3px;}
+            QPushButton#open:disabled {background:#1a1e24;color:#7c8797;border-color:#2b3039;}
+            QLineEdit {padding:7px 8px;font-size:13px;}
             QScrollArea {background:transparent;border:none;}
         """)
         box = QVBoxLayout(self)
@@ -261,7 +284,7 @@ class Manager(QWidget):
         self.search.setMinimumWidth(210)
         self.search.setMaximumWidth(305)
         self.search.setAccessibleName("搜索已安装插件")
-        self.search.addAction(icon("search", "#6c8593"), QLineEdit.LeadingPosition)
+        self.search.addAction(icon("search", "#a1a6b1"), QLineEdit.LeadingPosition)
         self.search.textChanged.connect(self.rebuild)
         top.addWidget(self.search, 1)
         self.feedback = _text(box, "", "feedback", wrap=True)
@@ -310,7 +333,7 @@ class Manager(QWidget):
         layout.addLayout(self.grid)
         browsing = self.mode == "catalog"
         self.hint.setText(
-            "目录随套件提供。点击安装才会从 GitHub 下载，核对内容后仍需确认。"
+            "优先安装随附插件。在线插件点击安装后才下载，核对内容后仍需确认。"
             if browsing
             else "启用后，入口会出现在左侧导航。可直接拖入 .a1plugin 文件安装或更新。"
         )
@@ -402,7 +425,7 @@ class Manager(QWidget):
         v.addWidget(rule)
         bottom = _line(v, 9)
         link = _btn(
-            bottom, release.repository + "  ↗", lambda: QDesktopServices.openUrl(QUrl(release.source)), "repo"
+            bottom, ("随附插件  ·  " if release.bundled else "") + release.repository + "  ↗", lambda: QDesktopServices.openUrl(QUrl(release.source)), "repo"
         )
         link.setToolTip(release.source)
         bottom.addStretch()
@@ -434,7 +457,7 @@ class Manager(QWidget):
         task = _Fetch(release)
         task.events.finished.connect(self.fetched, Qt.QueuedConnection)
         self.pending[key] = task
-        self.feedback_text("正在从 GitHub 下载并核对「" + release.manifest["name"] + "」…")
+        self.feedback_text(("正在核对随附插件「" if release.bundled else "正在从 GitHub 下载并核对「") + release.manifest["name"] + "」…")
         self.rebuild()
         QThreadPool.globalInstance().start(task)
 
@@ -501,7 +524,7 @@ class Manager(QWidget):
         head = _line(whole, 15)
         symbol = meta.get("ui", {}).get("icon", "puzzle") if on is not None else "alert"
         tile = _text(head, "")
-        tile.setPixmap(glyph(symbol, COLORS.get(symbol, ACCENT if on is not None else "#b35422"), 48, True))
+        tile.setPixmap(glyph(symbol, COLORS.get(symbol, ACCENT if on is not None else "#d1ab78"), 48, True))
         text = QVBoxLayout()
         text.setSpacing(5)
         head.addLayout(text, 1)
@@ -540,7 +563,7 @@ class Manager(QWidget):
         launch.setVisible(bool(on))
         launch.setAccessibleName("打开" + meta["name"])
         more = _btn(bottom, "", lambda: None, "more")
-        more.setIcon(icon("more", "#557180"))
+        more.setIcon(icon("more", "#bdc6d4"))
         more.setAccessibleName(meta["name"] + "的更多操作")
         more.setToolTip("插件详情、重新安装或卸载")
         more.setStyleSheet("QPushButton::menu-indicator {width:0px;height:0px;}")
@@ -616,7 +639,7 @@ class Extensions:
             self.rail.items[key].badge = value
             self.rail.items[key].update()
 
-    def reload(self):
+    def reload(self, *, preserve_open=False):
         entries = {}
         for key in self.registry.keys():
             try:
@@ -630,12 +653,16 @@ class Extensions:
         for key in list(self.opened):
             current = entries.get(key)
             if not current or not current[1] or current[2] != self.entries.get(key, (None, None, None))[2]:
-                if not self.close_page(key, quiet=True):
+                if preserve_open:
+                    entries[key] = self.entries[key]
+                elif not self._close_external_change(key):
                     entries[key] = (self.entries[key][0], None, "")
                     if hasattr(self, "debounce"):
                         self.debounce.start(1100)
         changed = entries != self.entries
         self.entries = entries
+        if changed and (host := getattr(self.window, "ai", None)):
+            host.catalog_changed()
         if changed and self.rail:
             self.rail.rebuild([(k, meta) for k, (meta, on, _) in entries.items() if on], self.launch)
             for key in self.rail.items:
@@ -663,7 +690,7 @@ class Extensions:
             )
             button.setToolTip("在「" + meta["name"] + "」中打开当前盘")
             button.setStyleSheet(
-                "QPushButton{color:#087765;background:#e8f7f1;border:1px solid #b8e5d3;padding:8px 13px;font-weight:600;} QPushButton:hover{background:#d7f0e7;}"
+                "QPushButton{color:#aec0dd;background:#282e3a;border:1px solid #414c60;padding:8px 13px;font-weight:600;} QPushButton:hover{background:#353f50;}"
             )
             self.actions[key] = button
         self.update_prediction()
@@ -725,7 +752,46 @@ class Extensions:
         else:
             self._select("@manage", self.manager)
 
-    def launch(self, key, action="open", payload=None):
+    def _farm_dir(self):
+        return desktop.home(self.window.root) / "插件数据" / "a1_local_farm"
+
+    def _route_farm_page(self, key):
+        # Only switch tabs. Never transfer a job, file path, credentials or dispatch request.
+        if key not in ("a1_print_orders", "a1_print_queue"):
+            return False
+        import psutil
+        folder = self._farm_dir()
+        try:
+            owner = int((folder / "管理会话.lock").read_text("utf8").splitlines()[0])
+            if owner == os.getpid() or owner <= 0:
+                return False
+            process = psutil.Process(owner)
+            if not process.is_running() or "--live" in process.cmdline():
+                return False
+            if not (folder / f".工作页-{owner}").is_file():
+                return False
+            (folder / f".切换-{owner}-{key}").touch()
+        except (psutil.Error, OSError, ValueError, IndexError):
+            return False
+        if self.rail:
+            self.rail.choose(self.active)
+        return True
+
+    def receive_farm_page(self):
+        if self._closing or not {"a1_print_orders", "a1_print_queue"}.intersection(self.opened):
+            return
+        folder = self._farm_dir()
+        for key in ("a1_print_orders", "a1_print_queue"):
+            request = folder / f".切换-{os.getpid()}-{key}"
+            try:
+                stamp = request.stat().st_mtime
+                request.unlink()
+            except OSError:
+                continue
+            if 0 <= time.time() - stamp <= 60 and self.available(key) and self.launch(key):
+                self.window.restore()
+
+    def launch(self, key, action="open", payload=None, *, background=False):
         if self._closing:
             return False
         try:
@@ -739,7 +805,10 @@ class Extensions:
             api = package.manifest["api"]
             view = self.opened.get(key)
             if view is None:
+                if not background and action == "open" and payload is None and self._route_farm_page(key):
+                    return True
                 context = PluginContext(self.window, key, api=api, manager=self)
+                context.background = background
                 view = package.open(context)
                 if view is None:
                     return False
@@ -763,7 +832,14 @@ class Extensions:
                         raise ValueError("旧版插件需返回独立窗口")
                     view.setAttribute(Qt.WA_DeleteOnClose)
                 self.opened[key] = view
+                if key in ("a1_print_orders", "a1_print_queue") and hasattr(self.window, "poll_reopen"):
+                    try:
+                        (self._farm_dir() / f".工作页-{os.getpid()}").touch()
+                    except OSError:
+                        pass
                 view.destroyed.connect(lambda *_: self._forget(key, view))
+            if background and api == 2:
+                return True
             if api == 2:
                 self._select(key, self.containers[key])
                 if hasattr(view, "on_activate"):
@@ -778,6 +854,8 @@ class Extensions:
                     self.rail.choose(self.active)
             return True
         except (Exception, SystemExit) as exc:
+            if background:
+                return False
             if self.rail:
                 self.rail.choose(self.active)
             QMessageBox.warning(
@@ -787,19 +865,29 @@ class Extensions:
             )
             return False
 
-    def _forget(self, key, view):
+    def _forget(self, key, view, *, background=False):
         if self.opened.get(key) is view:
             self.opened.pop(key, None)
+            if key in ("a1_print_orders", "a1_print_queue") and not {"a1_print_orders", "a1_print_queue"}.intersection(self.opened):
+                try:
+                    (self._farm_dir() / f".工作页-{os.getpid()}").unlink(missing_ok=True)
+                except OSError:
+                    pass
             self.badges.pop(key, None)
             pane = self.containers.pop(key, None)
             if pane is not None and not self._closing:
+                was_active = self.active == key
+                if was_active and background:
+                    self._highlight(None)
                 self.pages.removeWidget(pane)
                 pane.deleteLater()
-                if self.active == key:
+                if was_active and background and hasattr(self.window, "switch"):
+                    self.window.switch(False)
+                elif was_active and not background:
                     self._highlight(None)
                     self.manage()
 
-    def close_page(self, key, quiet=False):
+    def close_page(self, key, quiet=False, *, background=False):
         view = self.opened.get(key)
         if view is None:
             return True
@@ -809,11 +897,39 @@ class Extensions:
             return False
         if not view.close():
             return False
-        self._forget(key, view)
+        self._forget(key, view, background=background)
         self.badge(key, 0)
         if self.manager and not self._closing:
             self.manager.rebuild()
         return True
+
+    def _close_external_change(self, key):
+        # Another data library can change the same per-user registry. Never lose an in-use page.
+        if self.background_change_block(key):
+            return False
+        if key in ("a1_print_queue", "a1_print_orders"):
+            from .ai_updates import farm_change_block
+            try:
+                if farm_change_block(self, key):
+                    return False
+            except Exception:
+                return False
+        elif not hasattr(self.opened[key], "can_close"):
+            return False
+        return self.close_page(key, quiet=True, background=True)
+
+    def background_change_block(self, key):
+        if self._changing or self._closing or QApplication.activeModalWidget():
+            return "desktop_busy"
+        if self.manager and (key in self.manager.pending or key in self.manager.ready):
+            return "catalog_request_pending"
+        if key in ("a1_print_queue", "a1_print_orders"):
+            lock = self._farm_dir() / "管理会话.lock"
+            if lock.exists():
+                pid, _, _ = QLockFile(str(lock)).getLockInfo()
+                if pid != os.getpid() or "a1_local_farm/workspace/2" not in self.services:
+                    return "farm_session_other_window"
+        return None
 
     def shutdown(self):
         for view in self.opened.values():

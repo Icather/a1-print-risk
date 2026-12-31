@@ -13,7 +13,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from .local_printer import Storage, credentials, request_status, telemetry
-from . import calibration, layer_stats, privacy, recording
+from . import calibration, layer_stats, privacy, recording, recorder_recovery
 from .store import open_store
 
 ACTIVE = {"PREPARE", "RUNNING", "PAUSE", "SLICING"}
@@ -413,12 +413,16 @@ def main():
         def watch():
             with open_store(args.data) as store:
                 run(store,args.metadata.resolve(),live=True)
-        threading.Thread(target=watch,daemon=True).start()
+        threading.Thread(target=recorder_recovery.retry_storage,
+                         args=(Path(args.data), watch, privacy.SPOOL), daemon=True).start()
     while True:
         if args.live and (Path(args.data)/"停止设备采集").exists():
             break
         try:
-            monitor(args)
+            if args.live:
+                recorder_recovery.retry_storage(Path(args.data), lambda: monitor(args), privacy.STOP)
+            else:
+                monitor(args)
             break
         except (OSError, ftplib.Error) as exc:
             status = Path(args.data) / ("连续采集.json" if args.live else "首单验收.json")

@@ -67,7 +67,7 @@ class Prediction(QWidget):
         self.thumb.setAlignment(Qt.AlignCenter)
         self.thumb.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Ignored)
         self.thumb.setMinimumHeight(42)
-        self.thumb.setStyleSheet("background:#f2f7f5;border-radius:10px;color:#54706b")
+        self.thumb.setStyleSheet("background:#11151a;border-radius:5px;color:#a5b1c2")
         self.fields = {}
         for title in ("打印机", "耗材", "层数 / 层高", "模型高度", "预计用料"):
             line = layout(horizontal=True)
@@ -101,6 +101,14 @@ class Prediction(QWidget):
             "muted",
             True,
         )
+
+    def change_printer(self):
+        # A forecast uses the selected printer's history. Keep the file for recalculation.
+        self.data = self.image = None
+        self.results.hide()
+        self.blank.show()
+        self.retry.setVisible(bool(self.path))
+        self.window.extensions.update_prediction()
 
     def choose(self):
         path, _ = QFileDialog.getOpenFileName(self, "选择已切片文件", "", "切片文件 (*.3mf *.gcode)")

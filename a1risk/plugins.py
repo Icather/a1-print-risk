@@ -52,6 +52,9 @@ class Package:
         return self.manifest["id"]
 
     def open(self, context):
+        return self.module().open_plugin(context)
+
+    def module(self):
         name = "_a1ext_" + self.key + "_" + self.digest
         if name not in sys.modules:
             loader = _Loader(name, self.sources)
@@ -66,7 +69,7 @@ class Package:
                     if key == name or key.startswith(name + "."):
                         del sys.modules[key]
                 raise
-        return sys.modules[name].open_plugin(context)
+        return sys.modules[name]
 
 
 class _Loader(importlib.abc.MetaPathFinder, importlib.abc.Loader):

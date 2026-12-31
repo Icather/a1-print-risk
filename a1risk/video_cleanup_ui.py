@@ -40,6 +40,9 @@ class Cleanup(QDialog):
             self.drive.addItem(drive, drive)
         bar.addWidget(self.drive)
         button(bar, "只选已复核成功", lambda: self.mark("good"))
+        button(bar, "只选已贡献", lambda: self.mark("contributed")).setToolTip(
+            "勾选当前磁盘列表中已有 GitHub 贡献回执的盘。贡献内容不含录像。"
+        )
         button(bar, "全选当前列表", lambda: self.mark("all"))
         button(bar, "取消选择", lambda: self.mark("none"), "link")
         bar.addStretch()
@@ -49,14 +52,7 @@ class Cleanup(QDialog):
         t.setSelectionBehavior(QAbstractItemView.SelectRows)
         t.setAlternatingRowColors(True)
         t.setWordWrap(False)
-        t.setStyleSheet("""
-            QTableWidget { background:white; alternate-background-color:#f3f8f7;
-                gridline-color:#e1ebe8; border:1px solid #d0dedb;
-                selection-color:#11483f; selection-background-color:#d4f1e9; }
-            QTableWidget::item { padding:3px 6px; }
-            QHeaderView::section { background:#e6f2ef; color:#254942; padding:6px;
-                border:none; border-bottom:1px solid #c6ddd7; font-weight:600; }
-        """)
+        t.setStyleSheet("QTableWidget::item {padding:3px 6px;}")
         t.verticalHeader().setDefaultSectionSize(34)
         t.verticalHeader().hide()
         t.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeToContents)
@@ -99,7 +95,7 @@ class Cleanup(QDialog):
         self.table.blockSignals(True)
         for i, v in enumerate(self.rows):
             good = v.verdict == "visibly_complete" and v.state == "completed"
-            selected = mode == "all" or (mode == "good" and good)
+            selected = mode == "all" or (mode == "good" and good) or (mode == "contributed" and v.contributed)
             self.table.item(i, 0).setCheckState(Qt.Checked if selected else Qt.Unchecked)
         self.table.blockSignals(False)
         self.update_total()

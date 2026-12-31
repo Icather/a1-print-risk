@@ -6,7 +6,6 @@ from PySide6.QtWidgets import QComboBox, QMessageBox
 from . import bambu_cloud as cloud
 from . import desktop, privacy
 from .desktop_ui import Form, button, layout
-from .fleet_ui import open_profile
 
 
 class Account(Form):
@@ -130,14 +129,8 @@ class Account(Form):
         self.worker(lambda: cloud.attach(self.root, session), self.attached)
 
     def attached(self, path):
-        if path != self.root:
-            try:
-                open_profile(path)
-            except (OSError, ValueError):
-                self.notice.setText("已添加，请在多机管理打开此设备。")
-                return
         self.accept()
-        QTimer.singleShot(0, self.window.refresh)
+        self.window.switch_printer(path)
 
     def remove(self):
         if self.busy:

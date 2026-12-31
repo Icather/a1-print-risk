@@ -83,7 +83,7 @@ class Canvas(QWidget):
 
     def paintEvent(self, event):
         p = QPainter(self)
-        p.fillRect(self.rect(), QColor("#142b2e"))
+        p.fillRect(self.rect(), QColor("#101114"))
         pix = self.frames.get(self.pct)
         if pix:
             rect = self.image_rect()
@@ -168,7 +168,7 @@ class Review(QDialog):
         scroll.setWidgetResizable(True)
         scroll.setFixedWidth(346)
         scroll.setFrameShape(QScrollArea.NoFrame)
-        scroll.setStyleSheet("QScrollArea, QWidget#options {background:white;}")
+        scroll.setStyleSheet("QScrollArea, QWidget#options {background:#16171b;}")
         scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         pane = QWidget()
         pane.setObjectName("options")

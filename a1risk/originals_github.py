@@ -7,7 +7,7 @@ import re
 from pathlib import Path
 from urllib.parse import urlencode
 
-from . import github
+from . import github, transfer
 
 MAX_PARTS = 200
 MAX_PART_BYTES = 8 * 1024 * 1024 + 16
@@ -176,10 +176,12 @@ def _pr_link(pr, login, branch, sha):
     return github.WEB + "/pull/" + str(pr["number"])
 
 
-def submit(directory: Path, batch: str, identity, api=github.request, *, training=False) -> str:
+def submit(directory: Path, batch: str, identity, api=github.request, *, training=False, progress=None) -> str:
     if not isinstance(batch, str) or not HEX64.fullmatch(batch):
         raise ValueError("加密数据批次标识无效")
     directory = Path(directory)
+    if progress:
+        progress.update("正在核对加密分块、账号与已有 PR")
     author, expected = _local_batch(directory, batch, training)
     if github.account(api) != identity:
         raise ValueError("当前 GitHub 账号已变化，请重新登录并确认")
@@ -210,14 +212,22 @@ def submit(directory: Path, batch: str, identity, api=github.request, *, trainin
         tree = api("GET", up + "/git/commits/" + base)["tree"]["sha"]
         entries = []
         uploaded = {}
-        for name, specification in expected.items():
+        total = sum(transfer.body_size(size) for size, _ in expected.values())
+        for i, (name, specification) in enumerate(expected.items(), 1):
             raw = _read_local(directory / name, specification[0])
             sha = _check_bytes(raw, specification)
-            obj = api("POST", repo + "/git/blobs", {"content": base64.b64encode(raw).decode(), "encoding": "base64"})
+            if progress:
+                progress.update(f"正在上传 {i}/{len(expected)}", total)
+            if progress and api is github.request:
+                obj = transfer.upload(repo, raw, login, progress)
+            else:
+                obj = api("POST", repo + "/git/blobs", transfer.payload(raw))
             if obj["sha"] != sha:
                 raise ValueError("GitHub 返回的加密数据对象摘要与本地不一致")
             uploaded[name] = sha
             entries.append({"path": prefix + name, "mode": "100644", "type": "blob", "sha": sha})
+        if progress:
+            progress.update("上传完毕，等待 GitHub 确认分支与 PR")
         new_tree = api("POST", repo + "/git/trees", {"base_tree": tree, "tree": entries})["sha"]
         actor = {"name": login, "email": f"{uid}+{login}@users.noreply.github.com"}
         commit = api("POST", repo + "/git/commits", {
@@ -232,6 +242,8 @@ def submit(directory: Path, batch: str, identity, api=github.request, *, trainin
         existing = github.optional(api, ref)
         if not existing or (uploaded is not None and existing["object"]["sha"] != commit):
             raise ValueError("GitHub 尚未显示本批次分支，请稍后重试")
+    if progress and uploaded is None:
+        progress.update("已找到同批分支，正在核对文件与 PR")
     sha = existing["object"]["sha"]
     changed, tree = _branch_changes(api, up, base, head, sha, prefix)
     if uploaded is None:

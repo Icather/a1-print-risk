@@ -86,7 +86,7 @@ class ThreeLayers(unittest.TestCase):
             send.assert_not_called()
 
     def test_encrypted_only_round_trip_dedup_and_cross_channel(self):
-        def submit(directory, batch, identity, *, training):
+        def submit(directory, batch, identity, *, training, progress):
             self.assertTrue(training)
             remote._local_batch(directory,batch,True)
             with self.assertRaises(ValueError):
@@ -94,9 +94,11 @@ class ThreeLayers(unittest.TestCase):
             for f in directory.iterdir():
                 self.assertNotIn(b"model_extrusion_length_mm", f.read_bytes())
                 (self.folder/f.name).write_bytes(f.read_bytes())
-            return "pr"
+            return "https://github.com/Icather/a1-print-risk/pull/31"
         with patch.object(remote,"submit",side_effect=submit):
-            self.assertEqual(t.publish(self.store,None,self.plan,("tester",3),consent=True),"pr")
+            self.assertEqual(t.publish(self.store,None,self.plan,("tester",3),consent=True),"https://github.com/Icather/a1-print-risk/pull/31")
+        self.assertEqual(self.store.db.execute(
+            "SELECT count(*) FROM contribution_receipts WHERE channel='training' AND pr=31").fetchone()[0], 1)
         self.assertEqual(ctl.ingest(self.db,self.folder,self.key,"same")["added"],1)
         self.assertTrue(ctl.ingest(self.db,self.folder,self.key,"same")["repeated_batch"])
         with self.assertRaises(ValueError):

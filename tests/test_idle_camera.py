@@ -5,6 +5,7 @@ import json
 import os
 import tempfile
 import threading
+import time
 import unittest
 from pathlib import Path
 from unittest.mock import Mock, patch
@@ -93,7 +94,9 @@ class StreamTests(unittest.TestCase):
         files = set(self.root.iterdir())
         viewer = self.begin()
         self.assertTrue(self.received.wait(2))
-        self.assertEqual(viewer.take()[1][0], self.jpeg)
+        packet = viewer.take()[1]
+        self.assertEqual(packet[0], self.jpeg)
+        self.assertLessEqual(packet[2], time.monotonic())
         self.assertIsNone(viewer.take()[1])
         self.sink.put({"gcode_state": "PREPARE"})
         self.assertTrue(self.closed.wait(0.5))
@@ -133,6 +136,18 @@ class StreamTests(unittest.TestCase):
         self.assertTrue(privacy.paused(self.root))
         self.assertIsNone(viewer.take()[1])
 
+    def test_camera_error_reports_no_raw_details_and_releases_connection(self):
+        self.pictures.side_effect = RuntimeError("private network details")
+        viewer = self.begin()
+        viewer.thread.join(2)
+        self.assertFalse(viewer.thread.is_alive())
+        message, frame, ended = viewer.take()
+        self.assertTrue(ended)
+        self.assertIsNone(frame)
+        self.assertIn("无法读取相机", message)
+        self.assertNotIn("private network details", message)
+        self.client.disconnect.assert_called_once()
+
     def test_viewer_toggle_and_per_device_lock(self):
         from PySide6.QtWidgets import QWidget, QPushButton, QMessageBox
         from PySide6.QtTest import QTest
@@ -150,15 +165,23 @@ class StreamTests(unittest.TestCase):
         self.assertTrue(self.received.wait(2))
         QTest.qWait(200)
         self.assertIsNotNone(view.pix)
+        self.assertIsNotNone(view.frame_received)
         cameras.update_button(btn, self.root, True)
         self.assertTrue(btn.isChecked())
         with patch.object(QMessageBox, "information") as message:
-            Cameras(parent).toggle(parent, self.root, True)
+            competing = Cameras(parent)
+            competing.toggle(parent, self.root, True)
             message.assert_called_once()
+            message.reset_mock()
+            with self.assertRaisesRegex(ValueError, "已在其他窗口打开"):
+                competing.toggle(parent, self.root, True, interactive=False)
+            message.assert_not_called()
         self.assertEqual(self.pictures.call_count, 1)
         cameras.toggle(parent, self.root, True)
         self.assertTrue(self.closed.wait(1))
         self.assertNotIn(self.root, cameras.windows)
+        self.assertIsNone(view.pix)
+        self.assertIsNone(view.frame_received)
         self.assertFalse((self.root / "空闲相机.lock").exists())
         (self.root / "连续采集.json").write_text(json.dumps(dict(self.live, stage="printing")))
         cameras.update_button(btn, self.root, True)
@@ -178,7 +201,7 @@ class StreamTests(unittest.TestCase):
         self.addCleanup(window.deleteLater)
         rows = [(self.root, self.live["host"], True, "ready", 0, False, ""),
                 (other, "192.168.5.11", False, "", None, False, "")]
-        result = {self.root: (1, 2), other: None}
+        result = {self.root: (1, 2, 3), other: None}
         snapshots = []
 
         def inspect():
@@ -192,7 +215,7 @@ class StreamTests(unittest.TestCase):
             snapshots.append((table.currentRow(), table.item(1, 3).text(), table.item(1, 4).text(), labels))
             if len(snapshots) == 1:
                 table.setCurrentCell(1, 3)
-                result[other] = (4, 3)
+                result[other] = (4, 3, 5)
                 timer = next(t for t in dlg.findChildren(QTimer) if t.interval() == 6000)
                 timer.timeout.emit()
                 QTimer.singleShot(25, inspect)
@@ -200,7 +223,7 @@ class StreamTests(unittest.TestCase):
                 dlg.reject()
 
         with (patch.object(desktop, "discover", return_value={"fleet": rows}),
-              patch("a1risk.fleet_ui.review_counts", side_effect=result.get)):
+              patch("a1risk.fleet_ui.review_counts", side_effect=lambda path, **kw: result.get(path))):
             QTimer.singleShot(0, inspect)
             watchdog = QTimer()
             watchdog.setSingleShot(True)
@@ -214,6 +237,7 @@ class StreamTests(unittest.TestCase):
         self.assertEqual(snapshots[1][:3], (1, "4", "3"))
         self.assertIn("待复核 5 条", snapshots[1][3][0])
         self.assertIn("可贡献 5 条", snapshots[1][3][0])
+        self.assertIn("已贡献 8 条", snapshots[1][3][0])
 
     def test_fleet_dialog_renames_selected_profile(self):
         from PySide6.QtCore import QTimer

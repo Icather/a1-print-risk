@@ -1,0 +1,189 @@
+"""Offline tests for the built-in GUI registry and both transports."""
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+from tempfile import TemporaryDirectory
+from types import SimpleNamespace
+import time
+import unittest
+import importlib.util
+
+if importlib.util.find_spec("PySide6") is None:
+    raise unittest.SkipTest("install the desktop extra for native UI tests")
+
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+from PySide6.QtCore import QThreadPool
+from PySide6.QtWidgets import QApplication, QWidget
+
+from a1risk.ai_host import Binding, Host, config, tool
+from a1risk.ai_protocol import route, validate
+
+
+class Fixture(QWidget):
+    def __init__(self, root):
+        super().__init__()
+        self.root = root
+        self.busy = self.exiting = False
+        self.extensions = SimpleNamespace(entries={}, active="", opened={})
+
+    def restore(self):
+        pass
+
+
+class Api(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.app = QApplication.instance() or QApplication([])
+
+    def setUp(self):
+        self.tmp = TemporaryDirectory()
+        self.w = Fixture(Path(self.tmp.name))
+        self.h = Host(self.w)
+        self.assertTrue(self.h.server.isListening())
+
+    def tearDown(self):
+        self.h.stop()
+        QThreadPool.globalInstance().waitForDone()
+        self.w.deleteLater()
+        self.app.processEvents()
+        self.tmp.cleanup()
+
+    def wait(self, check):
+        deadline = time.monotonic() + 15
+        while not check():
+            self.app.processEvents()
+            time.sleep(.005)
+            self.assertLess(time.monotonic(), deadline)
+
+    def client(self, *lines, mode="--ai"):
+        command = config(self.w.root)["mcpServers"]["a1-suite"]
+        with subprocess.Popen([command["command"], *command["args"][:-1], mode],
+                              stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as p:
+            p.stdin.write(b"".join(json.dumps(line).encode() + b"\n" for line in lines))
+            p.stdin.close()
+            self.wait(lambda: p.poll() is not None)
+            self.assertEqual(p.returncode, 0, p.stderr.read())
+            return [json.loads(line) for line in p.stdout]
+
+    def test_restricted_environment(self):
+        from a1risk.ai_protocol import endpoint
+        env = os.environ.copy()
+        for key in ("USER", "USERNAME", "LOGNAME", "LNAME"):
+            env.pop(key, None)
+        script = "import sys; from a1risk.ai_protocol import endpoint; print(endpoint(sys.argv[1]))"
+        result = subprocess.check_output([sys.executable, "-c", script, str(self.w.root)],
+                                         cwd=Path(__file__).resolve().parents[1], env=env)
+        self.assertEqual(result.decode().strip(), endpoint(self.w.root))
+
+    def test_switch_does_not_redirect_queued_records_or_the_endpoint(self):
+        from unittest.mock import patch
+        from a1risk.ai_protocol import endpoint
+        from a1risk.contributions import init
+        from a1risk.store import open_store
+
+        original = self.w.root
+        with open_store(original) as store:
+            init(store)
+        other = original / "多机" / "A1-192.168.2.22"
+        other.mkdir(parents=True)
+        with patch("a1risk.ai_host.QThreadPool") as pool:
+            job = self.h.dispatch({"name": "records.summary"})
+            worker = pool.globalInstance.return_value.start.call_args.args[0]
+        self.w.root = other
+        worker.run()
+        self.wait(lambda: self.h.jobs[job["request_id"]][1]["status"] != "running")
+        self.assertEqual(self.h.jobs[job["request_id"]][1]["status"], "completed")
+        self.assertFalse((other / "index.sqlite3").exists())
+        self.h.stop()
+        self.h.start()
+        self.assertEqual(self.h.server.serverName(), endpoint(original))
+        self.w.switching_printer = original
+        self.assertEqual(self.h.dispatch({"name": "records.summary"})["error"], "printer_switch_in_progress")
+
+    def test_cli(self):
+        data = self.client({"name": "app.status"}, {"name": "records.issues"},
+                           {"name": "collector.stop", "arguments": {"approved": True}})
+        self.assertGreater(data[0]["tool_count"], 50)
+        self.assertIn("issues", data[1])
+        self.assertEqual(data[2]["error"], "invalid_arguments")
+
+    def test_mcp(self):
+        base = {"jsonrpc": "2.0"}
+        a, b, c = self.client(dict(base, id=1, method="initialize", params={"protocolVersion":"2025-03-26"}),
+                              dict(base, method="notifications/initialized"),
+                              dict(base, id=2, method="tools/call", params={"name": "app.status"}),
+                              dict(base, id=3, method="tools/call", params={"name": "unknown"}), mode="--mcp")
+        self.assertEqual(a["result"]["protocolVersion"], "2025-03-26")
+        self.assertFalse(b["result"]["isError"])
+        self.assertTrue(c["result"]["isError"])
+        entries = route(dict(base, id=4, method="tools/list"), self.h.dispatch)["result"]["tools"]
+        self.assertTrue(all(t["inputSchema"]["type"] == "object" for t in entries))
+
+    def test_camera_open_is_one_direct_call_without_a_host_prompt(self):
+        binding = self.h.base["camera.open"]
+        self.assertEqual(binding.spec["mode"], "write")
+        self.assertFalse(binding.public()["annotations"]["readOnlyHint"])
+        self.assertNotIn("需本机人工批准", binding.public()["description"])
+        calls = []
+        args = {"queue_device_id": "studio-123456abcdef"}
+        binding.handler = lambda w, n, a: calls.append((w, n, a)) or {"preview_open": True}
+        self.assertEqual(self.h.dispatch({"name": "camera.open", "arguments": args}), {"preview_open": True})
+        self.assertEqual(calls, [(self.w, "camera.open", args)])
+        self.assertEqual(self.h.prompts, {})
+        self.assertEqual(self.h.jobs, {})
+
+    def test_prompt(self):
+        calls = []
+        self.h.base["example"] = Binding(tool("example", "一次确认", "confirm"), lambda *_: calls.append(1) or {})
+        for action, state in [("reject", "rejected"), ("expire", "expired"), ("accept", "completed")]:
+            req = self.h.dispatch({"name": "example"})
+            key = req["request_id"]
+            self.assertFalse(calls)
+            self.assertEqual(self.h.dispatch({"name": "example"})["error"], "awaiting_user")
+            if action == "expire":
+                self.h.jobs[key] = (time.monotonic() - 121, req)
+                self.h.expire()
+            else:
+                getattr(self.h.prompts[key], action)()
+            self.wait(lambda: self.h.jobs[key][1]["status"] == state)
+            self.assertEqual(self.h.dispatch({"name": "app.request_status",
+                                             "arguments": {"request_id": key}})["status"], state)
+        self.assertEqual(calls, [1])
+
+    def test_plugin_lifetime(self):
+        ext = self.w.extensions
+        meta = {"api": 2, "name": "Example"}
+        ext.entries["test"] = (meta, True, "first")
+        module = SimpleNamespace(ai_tools=lambda key: [tool("sample.read", "查"), tool("sample.do", "改", "confirm")],
+                                 ai_call=lambda page, name, args: {"ok": True})
+        package = SimpleNamespace(digest="first", sources={"__init__":"def ai_tools"}, module=lambda: module)
+        ext.registry = SimpleNamespace(read=lambda _: (package, True))
+        ext.opened["test"] = object()
+        ext.launch = lambda *a, **kw: kw["background"]
+        self.assertTrue(self.h.dispatch({"name": "sample.read"})["ok"])
+        key = self.h.dispatch({"name": "sample.do"})["request_id"]
+        package.digest = "replaced"
+        self.h.prompts[key].accept()
+        self.assertEqual(self.h.jobs[key][1]["status"], "plugin_changed")
+        ext.entries["test"] = (meta, False, "first")
+        self.assertEqual(self.h.dispatch({"name": "sample.read"})["error"], "unknown_tool")
+
+    def test_controls(self):
+        self.h.show()
+        self.h.dialog.search.setText("采集")
+        self.assertGreater(self.h.dialog.listing.count(), 0)
+        self.h.dialog.toggle(False)
+        self.assertFalse(self.h.server.isListening())
+        self.assertTrue(self.h.disabled.exists())
+        self.h.dialog.toggle(True)
+        self.assertTrue(self.h.server.isListening())
+
+    def test_schema(self):
+        schema = {"anyOf": [{"type": "array", "items": {"type": "integer", "minimum": 1}}, {"type": "null"}]}
+        validate([1], schema)
+        validate(None, schema)
+        for value in ([True], [0], {"bad": True}, "abc"):
+            self.assertRaises(ValueError, validate, value, schema)

@@ -98,7 +98,7 @@ def bundle_github(folder):
         (folder / "第三方许可" / "GitHub CLI 2.107.0.txt").write_bytes(release.read("LICENSE"))
 
 
-def build():
+def build(packages=()):
     if sys.platform != "win32" or sys.maxsize <= 2**32:
         raise SystemExit("请使用 Windows x64 Python 环境")
     BUILD.mkdir(exist_ok=True)
@@ -170,7 +170,20 @@ def build():
         folder = stage / APP
         shutil.copytree(stage / "第三方许可", folder / "第三方许可")
         bundle_github(folder)
+        if packages:
+            from a1risk import plugin_catalog, plugins
+
+            included = folder / "_internal" / "a1risk" / "bundled"
+            included.mkdir(parents=True, exist_ok=True)
+            known = {item.key for item in plugin_catalog.catalog()}
+            for package in packages:
+                pkg = plugins.inspect_package(package)
+                target = included / (pkg.key + ".a1plugin")
+                if pkg.key not in known or target.exists() or pkg.manifest["api"] != 2:
+                    raise ValueError("请每种工作区插件只提供一个已核对的包")
+                target.write_bytes(pkg.raw)
         shutil.copyfile(ROOT / "LICENSE", folder / "LICENSE.txt")
+        shutil.copyfile(ROOT / "AI接口.md", folder / "AI接口.md")
         (folder / "使用说明.txt").write_text(
             (ROOT / "便携版使用说明.txt").read_text(encoding="utf-8"), encoding="utf-8-sig"
         )
@@ -206,4 +219,7 @@ def build():
 
 
 if __name__ == "__main__":
-    build()
+    import argparse
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--plugin", type=Path, action="append", default=[])
+    build(parser.parse_args().plugin)

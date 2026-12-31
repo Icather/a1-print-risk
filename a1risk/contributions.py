@@ -1,5 +1,6 @@
 """Local print review, normalized features and signing identity for encrypted contributions."""
 
+import hashlib
 import json
 import math
 import re
@@ -10,7 +11,7 @@ from types import SimpleNamespace
 
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
-from . import calibration
+from . import calibration, github
 from .annotations import ISSUES
 
 HEX = re.compile("[0-9a-f]{64}")
@@ -34,7 +35,13 @@ NUMBERS = {
     "brim_width": (0, 256),
 }
 MATERIALS = {"ABS", "ASA", "PETG", "PETG-CF", "PLA", "PLA-CF", "TPU", "PVA", "PA", "PC", "OTHER"}
-SCHEMA = """
+RECEIPTS = """
+CREATE TABLE IF NOT EXISTS contribution_receipts (
+    record TEXT NOT NULL, channel TEXT NOT NULL, batch TEXT NOT NULL, pr INTEGER NOT NULL,
+    PRIMARY KEY (record,channel,batch)
+);
+"""
+SCHEMA = RECEIPTS + """
 CREATE TABLE IF NOT EXISTS identity_key (id INTEGER PRIMARY KEY CHECK(id=1), seed BLOB NOT NULL);
 CREATE TABLE IF NOT EXISTS preferences (name TEXT PRIMARY KEY, value TEXT NOT NULL);
 """
@@ -129,6 +136,8 @@ def local_rows(store, *, calibrations=None, live=None):
 
 
 def candidate(row):
+    if row["state"] == "interrupted":
+        return None, "终态缺失"
     if row["state"] not in FINISHED:
         return None, "进行中"
     evidence = json.loads(row["evidence"] or "null")
@@ -171,22 +180,69 @@ def review_group(row, payload):
     return "ready" if row["origin"] == "human" and payload else "pending"
 
 
-def review_counts(root):
+def rid(row):
+    return hashlib.sha256(canonical([row["source"], row["run"]])).hexdigest()[:24]
+
+
+def save_receipts(store, records, channel, batch, link):
+    """Only called after submit validated the PR, never at preview or blob upload."""
+    match = re.fullmatch(re.escape(github.WEB) + r"/pull/([1-9][0-9]{0,15})", link)
+    if not match or channel not in ("training", "originals") or not HEX.fullmatch(batch):
+        raise ValueError("无法核对贡献回执")
+    number = int(match[1])
+    try:
+        with store.db:
+            store.db.execute(RECEIPTS)
+            store.db.executemany(
+                "INSERT OR IGNORE INTO contribution_receipts VALUES(?,?,?,?)",
+                [(record, channel, batch, number) for record in records],
+            )
+    except sqlite3.Error as exc:
+        raise ValueError(f"GitHub 已确认 PR #{number}，本机未能保存回执。请检查磁盘后重试同一批。") from exc
+
+
+def receipt_index(db):
+    """One entry per physical run, including legacy public GitHub deliveries."""
+    tables = {row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+    result = {}
+    if "contribution_receipts" in tables:
+        for record, channel, pr in db.execute(
+            "SELECT record, channel, MAX(pr) FROM contribution_receipts GROUP BY record,channel"
+        ):
+            if channel in ("training", "originals") and type(pr) is int and pr > 0:
+                result.setdefault(record, {})[channel] = pr
+    if {"exchange", "deliveries"} <= tables:
+        for row in db.execute(
+            "SELECT x.source,x.run FROM exchange x JOIN deliveries d USING(sample) "
+            "WHERE d.endpoint=? AND d.rev>0", ("github://" + github.REPO,)
+        ):
+            result.setdefault(rid(row), {})["public"] = None
+    return result
+
+
+def review_counts(root, *, with_contributed=False):
     """Count one private library without running setup, creating keys or opening footage."""
     index = root.absolute() / "index.sqlite3"
     try:
         try:
             index.stat()
         except FileNotFoundError:
-            return 0, 0
+            return (0, 0, 0) if with_contributed else (0, 0)
         with closing(sqlite3.connect(index.as_uri() + "?mode=ro", uri=True, timeout=.2)) as db:
             db.row_factory = sqlite3.Row
+            receipts = receipt_index(db)
+            contributed = 0
             counts = {"pending": 0, "ready": 0}
             for row in local_rows(SimpleNamespace(root=root, db=db)):
                 group = review_group(row, candidate(row)[0])
+                if rid(row) in receipts:
+                    contributed += 1
+                    if group == "ready":
+                        continue
                 if group:
                     counts[group] += 1
-            return counts["pending"], counts["ready"]
+            pair = counts["pending"], counts["ready"]
+            return (*pair, contributed) if with_contributed else pair
     except (OSError, sqlite3.Error, ValueError, KeyError, TypeError, AttributeError, OverflowError):
         return None  # A busy or incompatible library must not look like an empty one.
 

@@ -6,11 +6,11 @@ import sqlite3
 import stat
 from collections import defaultdict
 from contextlib import closing
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from . import desktop
-from .contributions import FINISHED
+from .contributions import FINISHED, receipt_index, rid
 from .store import open_store
 
 
@@ -29,6 +29,8 @@ class Video:
     state: str
     review: int
     description: str
+    # Contribution receipts affect selection only, not archive identity.
+    contributed: bool = field(default=False, compare=False)
 
 
 def _locations(root):
@@ -67,6 +69,7 @@ def scan(root):
         device = desktop.profile_alias(library) or desktop.profile_host(library) or "主库"
         with closing(sqlite3.connect(index.as_uri() + "?mode=ro", uri=True, timeout=2)) as db:
             db.row_factory = sqlite3.Row
+            receipts = receipt_index(db)
             for row in db.execute("""SELECT source,run,video FROM runs WHERE video IS NOT NULL
                     UNION SELECT source,run,video FROM camera_timelines
                     UNION SELECT source,run,video FROM observations WHERE video IS NOT NULL"""):
@@ -106,7 +109,8 @@ def scan(root):
                 desc = " · ".join(x for x in (title, f"{grams} g" if grams else "", str(row["run"])) if x)
                 candidates.append(Video(library, row["source"], row["run"], key, file, size, stamp,
                                         device, row["ended"] or row["started"] or "", label or "",
-                                        row["state"], row["revision"] or 0, desc))
+                                        row["state"], row["revision"] or 0, desc,
+                                        contributed=rid(row) in receipts))
     return sorted((v for v in candidates if v.digest not in protected and
                    len(owners[v.path.parent.parent, v.digest]) == 1),
                   key=lambda v: (v.date, v.run), reverse=True)

@@ -47,6 +47,13 @@ class OriginalTests(unittest.TestCase):
                        dict(reason="other", custom_issue="自定义问题", token="secret-token"))
         self.plan = o.preview(self.s)
 
+    def test_failed_or_invalid_response_is_never_counted(self):
+        for problem in ("invalid", ValueError("interrupted")):
+            with patch("a1risk.originals_github.submit", side_effect=[problem]):
+                with self.assertRaises(ValueError):
+                    o.publish(self.s, None, self.plan, ("abc", 1), consent=True)
+            self.assertEqual(c.receipt_index(self.db), {})
+
     def test_round_trip(self):
         self.assertEqual(len(self.plan.files), 1)
         self.assertEqual(len(json.loads(self.plan.index)["records"]), 2)
@@ -55,7 +62,7 @@ class OriginalTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             o.preview(self.s, "not-a-record")
         with patch("a1risk.originals_github.submit") as submit:
-            def check(folder, batch, identity):
+            def check(folder, batch, identity, *, progress):
                 from a1risk.originals_github import _local_batch
                 _local_batch(folder, batch)
                 self.assertGreater(len(list(folder.glob("*.bin"))), 1)
@@ -71,9 +78,12 @@ class OriginalTests(unittest.TestCase):
                     self.assertIn(b'"received_ms":100', raw)
                     for item in (b"secret-", b"SECRET_MEDIA", self.video.encode()):
                         self.assertNotIn(item, raw)
-                return "test-link"
+                return "https://github.com/Icather/a1-print-risk/pull/42"
             submit.side_effect = check
-            self.assertEqual(o.publish(self.s, None, self.plan, ("abc", 1), consent=True), "test-link")
+            self.assertEqual(o.publish(self.s, None, self.plan, ("abc", 1), consent=True), "https://github.com/Icather/a1-print-risk/pull/42")
+        self.assertEqual(c.receipt_index(self.db), {
+            r["id"]: {"originals": 42} for r in json.loads(self.plan.index)["records"]
+        })
         self.assertIsNone(self.db.execute("SELECT 1 FROM sqlite_master WHERE name='deliveries'").fetchone())
 
     def test_no_authorization_or_changed_data(self):

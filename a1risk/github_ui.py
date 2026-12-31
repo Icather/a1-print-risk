@@ -20,11 +20,22 @@ from PySide6.QtWidgets import (
     QDialog,
     QMessageBox,
     QPlainTextEdit,
+    QProgressBar,
 )
 
 from . import github, originals, training
+from .contributions import receipt_index
+from .transfer import Transfer
 from .desktop_ui import button, label, layout
 from .store import open_store
+
+
+def data_size(value):
+    if value >= 1024**3:
+        return f"{value / 1024**3:.2f} GB"
+    if value >= 1024**2:
+        return f"{value / 1024**2:.2f} MB"
+    return f"{value / 1024:.1f} KB"
 
 
 class GitHubDialog(QDialog):
@@ -142,6 +153,21 @@ class GitHubDialog(QDialog):
         self.original_permission = QCheckBox("我理解上述公开信息和长期留存风险，同意上传本批密文")
         box.addWidget(self.original_permission)
         self.notice = label(box, "", "accent", True)
+        self.transfer = None
+        self.progress = QProgressBar()
+        self.progress.setAccessibleName("GitHub 贡献进度")
+        self.progress.setTextVisible(False)
+        self.progress.setFixedHeight(9)
+        self.progress.setStyleSheet("QProgressBar{background:#313842;border:0;border-radius:4px;}"
+                                    "QProgressBar::chunk{background:#aec0dd;border-radius:4px;}")
+        box.addWidget(self.progress)
+        self.speed = label(box, "", "muted", True)
+        self.speed.setToolTip("按本次上传实际发送的请求正文统计，含 Base64 编码。网速取最近约 2 秒。")
+        self.progress.hide()
+        self.speed.hide()
+        self.transfer_timer = QTimer(self)
+        self.transfer_timer.setInterval(200)
+        self.transfer_timer.timeout.connect(self.show_transfer)
         row = layout(horizontal=True)
         box.addLayout(row)
         self.last = button(row, "查看历史公开 PR", self.open_last, "link")
@@ -156,9 +182,11 @@ class GitHubDialog(QDialog):
         for check in (self.training_rights, self.training_permission,
                       self.original_rights, self.original_permission):
             check.toggled.connect(self.controls)
+        self.saved_links = {}
         self.scope.currentIndexChanged.connect(self.scope_changed)
         try:
             with open_store(self.root) as store:
+                self.saved_links = receipt_index(store.db)
                 result = store.db.execute(
                     "SELECT value FROM preferences WHERE name='last_github_pr'"
                 ).fetchone()
@@ -229,7 +257,14 @@ class GitHubDialog(QDialog):
             return
         self.reset_permissions()
         self.training_plan = self.original_plan = None
+        self.progress.hide()
+        self.speed.hide()
         self.viewer.clear()
+        history = self.saved_links.get(self.scope.currentData(), {})
+        if history.get("training"):
+            self.training_link = github.WEB + "/pull/" + str(history["training"])
+        if history.get("originals"):
+            self.original_link = github.WEB + "/pull/" + str(history["originals"])
         if self.mode == "public":
             self.title.setText("公开统计")
             self.summary.setText("公开层由项目维护者汇合多位贡献者的数据后发布统计汇总。")
@@ -288,6 +323,9 @@ class GitHubDialog(QDialog):
     def show_training_progress(self, current, total):
         event = self.training_preview_cancel
         if event is not None and not event.is_set():
+            self.progress.show()
+            self.progress.setRange(0, total)
+            self.progress.setValue(current - 1)
             self.notice.setText(f"正在本机提取训练表，第 {current} / {total} 盘，请等待…")
 
     def cancel_training_preview(self):
@@ -320,17 +358,55 @@ class GitHubDialog(QDialog):
         selected, identity, mode = self.scope.currentData(), self.identity, self.mode
         self.reset_permissions()
 
+        self.transfer = progress = Transfer()
+        self.progress.show()
+        self.speed.show()
+        self.show_transfer()
+        self.transfer_timer.start()
+
         def send():
             with open_store(self.root) as store:
-                return module.publish(store, selected, plan, identity, consent=True)
+                return module.publish(store, selected, plan, identity, consent=True, progress=progress)
 
         def submitted(link):
             if mode != self.mode or selected != self.scope.currentData() or identity != self.identity:
                 self.refresh()
                 return
+            if selected:
+                self.saved_links.setdefault(selected, {})[mode] = int(link.rsplit("/", 1)[1])
             callback(link)
 
         self.job(send, submitted, message)
+
+    def show_transfer(self):
+        if not self.transfer:
+            return
+        stage, sent, total, speed = self.transfer.snapshot()
+        self.notice.setText(stage + "…")
+        if not total:
+            self.progress.setRange(0, 0)
+            self.speed.setText("上传速度 —  ·  尚未传输")
+            return
+        self.progress.setRange(0, 100)
+        percent = min(99, 100 * sent // total)
+        self.progress.setValue(percent)
+        self.speed.setText(f"{percent}%    ·    已发送 {data_size(sent)} / {data_size(total)}"
+                           f"    ·    上传速度 {data_size(speed)}/s")
+
+    def finish_transfer(self, error):
+        self.transfer_timer.stop()
+        _, sent, total, _ = self.transfer.snapshot()
+        average = self.transfer.average()
+        self.transfer = None
+        if error:
+            self.progress.hide()
+            self.speed.hide()
+            return
+        self.progress.setRange(0, 100)
+        self.progress.setValue(100)
+        detail = (f"已发送 {data_size(sent)}    ·    平均上传 {data_size(average)}/s"
+                  if total else "已有同批记录，无需重传")
+        self.speed.setText(f"100%    ·    {detail}    ·    GitHub 已确认")
 
     def submitted_training(self, link):
         self.training_link = link
@@ -375,8 +451,12 @@ class GitHubDialog(QDialog):
     @Slot(object, object, str)
     def done_job(self, callback, value, error):
         self.busy = False
+        if self.transfer:
+            self.finish_transfer(error)
         event = self.training_preview_cancel
         self.training_preview_cancel = None
+        if event is not None:
+            self.progress.hide()
         if event is not None and event.is_set():
             error = "已取消训练表预览"
         if error:

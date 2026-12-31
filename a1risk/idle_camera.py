@@ -152,7 +152,7 @@ class IdleStream:
                         if self.done.is_set():
                             break
                         # The UI consumes only the latest frame, even if it falls behind.
-                        self.frame = data, datetime.now().strftime("%H:%M:%S")
+                        self.frame = data, datetime.now().strftime("%H:%M:%S"), time.monotonic()
             finally:
                 stream.close()
             self.stop("相机连接已结束")

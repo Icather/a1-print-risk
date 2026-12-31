@@ -13,7 +13,7 @@ import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-from . import desktop, privacy, recording
+from . import desktop, privacy, recording, recorder_recovery
 from . import calibration
 from .annotations import FRAME_PCT, custom_issue, validate_annotation, validate_model
 from .contributions import (
@@ -25,6 +25,8 @@ from .contributions import (
     init,
     local_rows,
     review_group,
+    receipt_index,
+    rid,
 )
 from .store import LABELS, open_store
 from .vision import Ollama, analyze
@@ -44,13 +46,14 @@ def configure(store, **values):
         store.db.executemany("INSERT OR REPLACE INTO preferences VALUES(?,?)", values.items())
 
 
-def rid(row):
-    return hashlib.sha256(canonical([row["source"], row["run"]])).hexdigest()[:24]
-
-
-def public_row(row):
+def public_row(row, receipts=None):
+    record = rid(row)
+    submitted = (receipts or {}).get(record, {})
+    names = {"training": "训练表", "originals": "原件", "public": "历史公开数据"}
+    history = "、".join(names[k] + (f" #{v}" if v else "") for k, v in submitted.items())
     released = bool(row["released"]) if "released" in row.keys() else False
     payload, status = candidate(row)
+    group = review_group(row, payload)
     raw = json.loads(row["features"] or "{}")
     evidence = json.loads(row["evidence"] or "null")
     reason = evidence.get("reason") if isinstance(evidence, dict) else None
@@ -58,7 +61,7 @@ def public_row(row):
         not row["reviewed_video"] or row["reviewed_video"] == row["video"]
     )
     return {
-        "id": rid(row),
+        "id": record,
         "day": row["ended"] or row["started"],
         "plate": row["plate"],
         "state": row["state"],
@@ -82,7 +85,8 @@ def public_row(row):
         "model_strokes": len((evidence.get("model_marks") or {}).get("strokes", [])) if current else 0,
         "excluded": bool(row["excluded"]),
         "usable": bool(payload),
-        "review_group": review_group(row, payload),
+        "contribution": history,
+        "review_group": "contributed" if history and group == "ready" else group,
         "observation": row["observation"],
         "version": hashlib.sha256(
             canonical([row["toolpath"], row["video"], row["observation"], row["state"], released])
@@ -120,7 +124,7 @@ def capture_status(root, live, rec, *, pixels=False):
     if rec.get("paused") or privacy.paused(root) or (root / "停止设备采集").exists():
         return {"text": "记录已关闭 · 未归档"}
     if not rec.get("running"):
-        return {"text": "采集器未运行 · 本盘尚未归档"}
+        return {"text": "采集器未运行 · 无法确认这盘的当前状态"}
     if rec.get("cloud"):
         return {"text": "云端连接仅记录打印状态，不采集录像"}
     if not rec.get("video_enabled", True) or (root / "停止本盘跟拍").exists():
@@ -154,8 +158,16 @@ def api(store, action, data, *, desktop_preview=False):
         info = desktop.discover(store.root, live=live)
         calibrations = []
         rows = local_rows(store, calibrations=calibrations, live=live)
-        records = [public_row(r) for r in rows]
+        receipts = receipt_index(store.db)
+        records = [public_row(r, receipts) for r in rows]
+        if desktop_preview:
+            info["storage_warning"] = recorder_recovery.storage_warning(store.root)
+            if not info["running"]:
+                info["stopped_reason"] = recorder_recovery.stopped_reason(store.root, info)
+        current = None
         if live.get("stage") in ("printing", "collecting") and live.get("source") and live.get("run"):
+            if info["running"] and not info.get("paused"):
+                current = rid(live)
             if desktop_preview and info.get("running") and not info.get("paused") and live["stage"] == "printing":
                 last = store.db.execute(
                     """SELECT layer,speed_pct,received_ms FROM layer_events
@@ -169,6 +181,10 @@ def api(store, action, data, *, desktop_preview=False):
                 active["print_progress"] = info["progress_text"]
             if active and not active["video"]:
                 active["capture"] = capture_status(store.root, live, info, pixels=desktop_preview)
+        for row in records:
+            if row["state"] == "printing" and row["id"] != current:
+                row["status"] = "状态待核"
+                row["unconfirmed"] = True
         return {
             "records": records,
             "calibration": calibration.summary(calibrations, rows, records, live, prefs),
@@ -293,8 +309,28 @@ class Dashboard(BaseHTTPRequestHandler):
         assets = {
             "/": ("index.html", "text/html"),
             "/app.js": ("app.js", "text/javascript"),
-            "/app.js?v=0.9.3": ("app.js", "text/javascript"),
+            "/app.js?v=0.9.5": ("app.js", "text/javascript"),
+            "/app.js?v=0.13.0": ("app.js", "text/javascript"),
+            "/app.js?v=0.14.0": ("app.js", "text/javascript"),
+            "/app.js?v=0.14.1": ("app.js", "text/javascript"),
+            "/app.js?v=0.15.0": ("app.js", "text/javascript"),
+            "/app.js?v=0.16.0": ("app.js", "text/javascript"),
+            "/app.js?v=0.16.1": ("app.js", "text/javascript"),
+            "/app.js?v=0.16.2": ("app.js", "text/javascript"),
+            "/app.js?v=0.16.3": ("app.js", "text/javascript"),
+            "/app.js?v=0.16.4": ("app.js", "text/javascript"),
+            "/app.js?v=0.16.5": ("app.js", "text/javascript"),
             "/app.css": ("app.css", "text/css"),
+            "/app.css?v=0.13.0": ("app.css", "text/css"),
+            "/app.css?v=0.14.0": ("app.css", "text/css"),
+            "/app.css?v=0.14.1": ("app.css", "text/css"),
+            "/app.css?v=0.15.0": ("app.css", "text/css"),
+            "/app.css?v=0.16.0": ("app.css", "text/css"),
+            "/app.css?v=0.16.1": ("app.css", "text/css"),
+            "/app.css?v=0.16.2": ("app.css", "text/css"),
+            "/app.css?v=0.16.3": ("app.css", "text/css"),
+            "/app.css?v=0.16.4": ("app.css", "text/css"),
+            "/app.css?v=0.16.5": ("app.css", "text/css"),
         }
         if self.path not in assets or self.headers.get("Host") != self.server.hostport:
             return self.send_error(404)

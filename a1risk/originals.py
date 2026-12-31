@@ -227,7 +227,7 @@ def verify_manifest(raw, *, kind=FORMAT):
         raise ValueError("原件清单或签名无效") from exc
 
 
-def publish(store, selected, plan, identity, *, consent=False):
+def publish(store, selected, plan, identity, *, consent=False, progress=None):
     from . import originals_github
     if consent is not True or not identity or not isinstance(plan, Plan):
         raise ValueError("请先核对账号和原件并单独授权")
@@ -238,4 +238,7 @@ def publish(store, selected, plan, identity, *, consent=False):
         _seal(store, plan, dest)
         if preview(store, selected) != plan:
             raise ValueError("打包期间记录已变化，请重新确认")
-        return originals_github.submit(dest, plan.batch, identity)
+        link = originals_github.submit(dest, plan.batch, identity, progress=progress)
+        records = [item["id"] for item in json.loads(plan.index)["records"]]
+        c.save_receipts(store, records, "originals", plan.batch, link)
+        return link

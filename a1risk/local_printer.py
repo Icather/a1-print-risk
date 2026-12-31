@@ -23,8 +23,7 @@ class PrinterTLS(ssl.SSLContext):
     sslsocket_class = PrinterSocket
 
 
-def credentials(host, ca, supplied=None):
-    import win32cred
+def identity(host, ca):
     discovery = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
     discovery.check_hostname = False
     discovery.load_verify_locations(cafile=str(ca))
@@ -32,15 +31,23 @@ def credentials(host, ca, supplied=None):
         serial = next(v for group in tls.getpeercert()["subject"] for k,v in group if k=="commonName")
     if not (serial.startswith("039") and len(serial)==15):
         raise ValueError("配对地址的证书未标识为受支持的 A1")
-    code = supplied
-    if not code:
-        record = win32cred.CredRead(target(host), win32cred.CRED_TYPE_GENERIC)
-        code = record["CredentialBlob"].decode("utf-16-le")
     ctx = PrinterTLS(ssl.PROTOCOL_TLS_CLIENT)
     ctx.serial = serial
     ctx.check_hostname = False  # Identified by certified serial, not by its DHCP address.
     ctx.load_verify_locations(cafile=str(ca))
-    return serial, code, ctx
+    return serial, ctx
+
+
+def saved_code(host):
+    import win32cred
+
+    record = win32cred.CredRead(target(host), win32cred.CRED_TYPE_GENERIC)
+    return record["CredentialBlob"].decode("utf-16-le")
+
+
+def credentials(host, ca, supplied=None):
+    serial, ctx = identity(host, ca)
+    return serial, supplied or saved_code(host), ctx
 
 
 class Storage(ftplib.FTP_TLS):

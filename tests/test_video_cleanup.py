@@ -99,9 +99,47 @@ class CleanupTests(unittest.TestCase):
     def test_legacy_database_and_fleet(self):
         with self.store.db as db:
             db.execute("DROP TABLE released_videos")
+            db.execute("DROP TABLE contribution_receipts")
         self.assertFalse(contributions.local_rows(self.store)[0]["released"])
         self.assertEqual(len(clean.release(self.root, clean.scan(self.root))[0]),1)
         self.assertTrue(self.store.released("s",1))
+
+    @unittest.skipUnless(__import__("importlib.util").util.find_spec("PySide6"), "desktop only")
+    def test_quick_select_contributed_uses_each_library_and_keeps_confirmation(self):
+        os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+        from PySide6.QtWidgets import QApplication, QMessageBox, QPushButton
+        from a1risk.github import WEB
+        from a1risk.video_cleanup_ui import Cleanup
+
+        app = QApplication.instance() or QApplication([])
+        second_video = self.add(self.store, 2, b"contributed failure", state="failed")
+        record = contributions.rid({"source": "s", "run": 2})
+        contributions.save_receipts(self.store, [record], "originals", "1" * 64, WEB + "/pull/11")
+        other = self.root / "多机" / "A1-192.168.1.2"
+        with open_store(other) as store:
+            other_video = self.add(store, 2, b"same run number, other device")
+            # This library predates encrypted receipts and has a legacy GitHub delivery.
+            self.add(store, 3, b"legacy")
+            with store.db as db:
+                db.execute("CREATE TABLE exchange (source TEXT, run INT, sample TEXT)")
+                db.execute("CREATE TABLE deliveries (endpoint TEXT, sample TEXT, rev INT)")
+                db.execute("INSERT INTO exchange VALUES ('s', 3, 'sample')")
+                db.execute("INSERT INTO deliveries VALUES ('github://Icather/a1-print-risk','sample',1)")
+            other_path = store.object_path(other_video)
+        popup = Cleanup(None, clean.scan(self.root))
+        self.assertFalse(popup.chosen)
+        popup.mark("all")
+        next(b for b in popup.findChildren(QPushButton) if b.text() == "只选已贡献").click()
+        self.assertEqual({(v.root, v.run) for v in popup.chosen}, {(self.root, 2), (other, 3)})
+        self.assertTrue(popup.remove.isEnabled())
+        with patch.object(QMessageBox, "warning", return_value=QMessageBox.No) as warning:
+            popup.ask()
+        warning.assert_called_once()
+        self.assertFalse(popup.result())
+        for path in (self.path, self.store.object_path(second_video), other_path):
+            self.assertTrue(path.exists())
+        popup.reject()
+        app.processEvents()
 
     @unittest.skipUnless(__import__("importlib.util").util.find_spec("PySide6"), "desktop only")
     def test_native_cleanup_cancel_and_confirm(self):

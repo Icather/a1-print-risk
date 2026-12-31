@@ -53,10 +53,6 @@ class CalibrationDialog(Form):
         self.table.setShowGrid(False)
         self.table.setAlternatingRowColors(True)
         self.table.setMinimumHeight(110)
-        self.table.setStyleSheet(
-            "QTableWidget{border:1px solid #dce6e2;border-radius:6px;alternate-background-color:#f4f8f7;}"
-            "QHeaderView::section{background:#eaf3f0;color:#385b54;border:0;padding:8px;}"
-        )
         self.body.addWidget(self.table, 1)
         self.details = label(self.body, "", "muted", True)
         panel = card(self.body, margin=12)

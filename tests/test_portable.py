@@ -43,18 +43,19 @@ class PortableTests(unittest.TestCase):
             )
         )
 
-    def add_run(self):
+    def add_run(self, store=None, material="PLA"):
+        store = store or self.store
         props = {
             "printer_model": "Bambu Lab A1",
             "layer_count": 75,
             "max_z_mm": 15,
             "estimated_grams": 5.1,
-            "filament_type": ["PLA"],
+            "filament_type": [material],
         }
-        with self.store.db as db:
+        with store.db as db:
             db.execute("INSERT INTO plates VALUES(?,?,?,?)", ("b" * 64, 1, "d" * 64, json.dumps(props)))
             db.execute("INSERT INTO archives VALUES(?,?,?,NULL)", ("fixture", 7, "b" * 64))
-        self.store.record_run(
+        store.record_run(
             "fixture", {"id": 2, "status": "completed", "archive_id": 7, "plate_id": 1}
         )
 
@@ -120,7 +121,8 @@ class PortableTests(unittest.TestCase):
             finish()
             send.assert_called_once()
             self.assertEqual(send.call_args.args[1], key)
-            self.assertEqual(send.call_args.kwargs, {"consent": True})
+            self.assertTrue(send.call_args.kwargs["consent"])
+            self.assertIsNotNone(send.call_args.kwargs["progress"])
             self.assertTrue(dlg.training_link.endswith("/pull/2"))
         dlg.reject()
         self.app.processEvents()
@@ -142,6 +144,20 @@ class PortableTests(unittest.TestCase):
         with single_instance(self.root) as restarted:
             self.assertTrue(restarted)
 
+    def dispose_window(self, window):
+        # No outer Qt event loop runs during unittest. Drain workers and deliver
+        # DeferredDelete before TemporaryDirectory removes this window's library.
+        from PySide6.QtCore import QCoreApplication, QEvent, QThreadPool
+
+        window.ticker.stop()
+        window.poll.stop()
+        window.settings_idle.stop()
+        window.exiting = True
+        window.close()
+        self.assertTrue(QThreadPool.globalInstance().waitForDone(10000))
+        window.deleteLater()
+        QCoreApplication.sendPostedEvents(window, QEvent.Type.DeferredDelete)
+
     def wait_idle(self, window):
         from PySide6.QtTest import QTest
 
@@ -157,8 +173,7 @@ class PortableTests(unittest.TestCase):
         from a1risk.portable import Window
 
         window = Window(self.root)
-        self.addCleanup(window.deleteLater)
-        self.addCleanup(window.tray.hide)
+        self.addCleanup(self.dispose_window, window)
         window.show()
         self.wait_idle(window)
 
@@ -178,11 +193,286 @@ class PortableTests(unittest.TestCase):
         self.wait_idle(window)
         self.assertEqual(window.pages.currentIndex(), 1)
         workspace = visible_buttons()
+        self.assertTrue(window.pages.currentWidget().isAncestorOf(workspace["打印机切换"]))
         self.assertFalse(any(entry in caption for entry in legacy_entries for caption in workspace))
         with patch("a1risk.portable.GitHubDialog") as dialog:
             workspace["GitHub 贡献"].click()
             dialog.assert_called_once_with(window, self.root, window.row["id"])
             dialog.return_value.exec.assert_called_once_with()
+            self.wait_idle(window)
+        window.close()
+
+    def printer_window(self):
+        from a1risk import desktop
+        from a1risk.portable import Window
+
+        self.other = self.root / "多机" / "A1-192.168.4.12"
+        self.other.mkdir(parents=True)
+        desktop.rename_profile(self.root, "一号机")
+        desktop.rename_profile(self.other, "二号机")
+        window = Window(self.root)
+        self.addCleanup(self.dispose_window, window)
+        window.show()
+        self.wait_idle(window)
+        return window
+
+    def select_printer(self, window, path):
+        from PySide6.QtCore import Qt
+        from PySide6.QtTest import QTest
+        from PySide6.QtWidgets import QPushButton
+
+        page = window.pages.currentWidget()
+        top = {w for w in self.app.topLevelWidgets() if w.isVisible()}
+        switch = next(b for b in page.findChildren(QPushButton) if b.text() == "打印机切换")
+        QTest.mouseClick(switch, Qt.LeftButton)
+        self.app.processEvents()
+        bar = window.welcome_bar if window.pages.currentIndex() == 0 else window.review_bar
+        self.assertTrue(bar.tabs.isVisible())
+        self.assertEqual(bar.tabs.tabData(bar.tabs.currentIndex()), window.root)
+        index = next(i for i in range(bar.tabs.count()) if bar.tabs.tabData(i) == path)
+        QTest.mouseClick(bar.tabs, Qt.LeftButton, pos=bar.tabs.tabRect(index).center())
+        self.wait_idle(window)
+        self.assertEqual(window.root, path)
+        self.assertEqual(window.app_root, self.root)
+        self.assertEqual(window.directory_btn.toolTip(), str(path))
+        self.assertFalse(bar.tabs.isVisible())
+        self.assertIsNone(self.app.activeModalWidget())
+        self.assertEqual({w for w in self.app.topLevelWidgets() if w.isVisible()}, top)
+
+    def test_switch_printer_is_inline_and_writes_only_selected_library(self):
+        from a1risk import contributions, dashboard
+        from a1risk.plugin_ui import PluginContext
+        from a1risk.store import open_store
+
+        self.add_run()
+        w = self.printer_window()
+        extension = PluginContext(w, "test_switch")
+        with open_store(self.other) as other:
+            contributions.init(other)
+            self.add_run(other, "PETG")
+        w.show_rows(1)
+        original = (w.row["id"], w.row["version"])
+        old_epoch, old_info = w.profile_epoch, w.info
+        with patch("subprocess.Popen") as popen, patch("a1risk.desktop.start") as start:
+            self.select_printer(w, self.other)
+            self.assertEqual((w.row["id"], w.row["version"]), original)
+            self.assertEqual(w.filter, 0)
+            self.assertIn("二号机", w.windowTitle())
+            self.assertEqual(w.review_bar.current.text(), "二号机")
+            self.assertIn("PETG", w.title.text())
+            self.assertEqual(extension.profile_dir, self.other)
+            self.assertEqual(w.recorders.root, self.root)
+            w.completed(("summary", w.render, "", old_epoch), old_info, "")
+            w.completed(("frames", lambda *_: self.fail("late frames"), "", old_epoch), {}, "")
+            self.assertIn("PETG", w.title.text())
+            with patch("a1risk.portable.confirm", return_value=True):
+                w.choices["visibly_complete"].click()
+            self.wait_idle(w)
+            self.assertTrue(w.eligible(w.row))
+            self.select_printer(w, self.root)
+            self.assertEqual(w.filter, 1)
+            self.assertEqual(w.row["id"], original[0])
+            self.assertIn("PLA", w.title.text())
+            self.assertFalse(w.eligible(w.row))
+            self.assertEqual(extension.profile_dir, self.root)
+            with open_store(self.other) as other:
+                self.assertEqual(dashboard.api(other, "summary", {})["records"][0]["label"], "visibly_complete")
+            popen.assert_not_called()
+            start.assert_not_called()
+
+    def test_switch_empty_printer_back_and_cancel_from_keyboard(self):
+        from PySide6.QtCore import Qt
+        from PySide6.QtTest import QTest
+        from a1risk import ai_devices
+
+        self.add_run()
+        w = self.printer_window()
+        w.resize(840, 570)
+        w.start_error = "旧设备提示"
+        w.frames[25] = object()
+        w.show_printer_choices()
+        QTest.keyClick(w.review_bar.tabs, Qt.Key_End)
+        self.assertEqual(w.review_bar.tabs.currentIndex(), 1)
+        self.assertEqual(w.root, self.root)
+        QTest.keyClick(w.review_bar.tabs, Qt.Key_Escape)
+        self.assertTrue(w.review_bar.tabs.isHidden())
+        self.assertEqual(w.root, self.root)
+        self.select_printer(w, self.other)
+        self.assertEqual(w.pages.currentIndex(), 0)
+        self.assertIsNone(w.row)
+        self.assertFalse(w.frames)
+        self.assertFalse(w.start_error)
+        self.assertFalse(w.jobs.count())
+        self.assertIsNone(w.replay.clip)
+        self.assertEqual(w.welcome_bar.current.text(), "二号机")
+        self.select_printer(w, self.root)
+        self.assertEqual(w.pages.currentIndex(), 1)
+        w.switch(True)
+        with patch.object(w, "restore"), patch("subprocess.Popen") as popen:
+            result = ai_devices.ai_call(w, "devices.open", {"device_id": self.other.name})
+            self.wait_idle(w)
+            popen.assert_not_called()
+        self.assertTrue(result["requested"])
+        self.assertEqual(w.root, self.other)
+        self.assertEqual(w.pages.currentIndex(), 0)
+
+    def test_switch_missing_device_keeps_previous_library_without_dialog(self):
+        from PySide6.QtTest import QTest
+
+        self.add_run()
+        w = self.printer_window()
+        before = w.row
+        w.show_printer_choices()
+        self.other.rename(self.other.with_name("已移除"))
+        with patch("a1risk.portable.QMessageBox.warning") as warning:
+            w.review_bar.choose(1)
+            deadline = time.monotonic() + 8
+            while w.busy:
+                self.assertLess(time.monotonic(), deadline)
+                QTest.qWait(15)
+            warning.assert_not_called()
+        self.assertEqual(w.root, self.root)
+        self.assertIs(w.row, before)
+        self.assertTrue(w.centralWidget().isEnabled())
+        self.assertIn("设备列表", w.warning.text())
+        self.assertFalse(self.other.exists())
+
+    def test_switch_protects_calibration_edits_and_keeps_per_device_vision(self):
+        from unittest.mock import Mock
+        from a1risk import contributions, dashboard
+        from a1risk.store import open_store
+
+        w = self.printer_window()
+        w.show_calibration()
+        dialog = w.calibration_dialog
+        dialog.limits[0].setValue(dialog.limits[0].value() + 1)
+        self.assertFalse(w.switch_printer(self.other))
+        self.assertEqual(w.root, self.root)
+        self.assertIs(w.calibration_dialog, dialog)
+        dialog.reject()
+        with open_store(self.other) as other:
+            contributions.init(other)
+            dashboard.configure(other, model="fixture")
+        worker = Mock()
+        with patch("a1risk.portable.threading.Thread", return_value=worker) as launch:
+            for path in (self.other, self.root, self.other):
+                self.assertTrue(w.switch_printer(path))
+                self.wait_idle(w)
+            launch.assert_called_once_with(target=dashboard.automatic_vision, args=(self.other,), daemon=True)
+            worker.start.assert_called_once_with()
+
+    def test_manager_and_account_reuse_review_and_keep_device_scoped_controls(self):
+        from PySide6.QtCore import QTimer
+        from PySide6.QtWidgets import QLineEdit, QPushButton, QTableWidget
+        from a1risk import desktop
+        from a1risk.bambu_ui import Account
+
+        self.add_run()
+        w = self.printer_window()
+        (self.root / "连续采集.json").write_text('{"host":"192.168.4.11"}', encoding="utf-8")
+        def info(root, **kwargs):
+            rows = [(p, desktop.profile_host(p) or "192.168.4.11", False, "ready", "", "", "")
+                    for p in desktop.profiles(root)]
+            return dict(running=False, host=desktop.profile_host(root), error="", choices=[], fleet=rows)
+
+        def choose_other():
+            dlg = self.app.activeModalWidget()
+            table = dlg.findChild(QTableWidget)
+            table.setCurrentCell(1, 0)
+            table.itemDoubleClicked.emit(table.item(1, 0))
+
+        def add_another():
+            dlg = self.app.activeModalWidget()
+            dlg.findChild(QLineEdit).setText("192.168.4.13")
+            next(b for b in dlg.findChildren(QPushButton) if b.text() == "添加 A1").click()
+
+        with patch("a1risk.desktop.discover", side_effect=info), patch("subprocess.Popen") as popen:
+            w.open_settings()
+            QTimer.singleShot(40, choose_other)
+            w.settings_page.fleet()
+            self.wait_idle(w)
+            self.assertEqual(w.root, self.other)
+            self.assertEqual(w.pages.currentIndex(), 0)
+            w.open_settings()
+            self.assertEqual(w.settings_page.actions["root"].toolTip(), str(self.other))
+            w.switch(False)
+            QTimer.singleShot(40, add_another)
+            w.show_fleet()
+            self.wait_idle(w)
+            self.assertEqual(w.root.name, "A1-192.168.4.13")
+            self.assertEqual(w.info["recorder"]["host"], "192.168.4.13")
+            cloud = self.other.with_name("云端A1-012345abcdef")
+            cloud.mkdir()
+            account = Account(w)
+            QTimer.singleShot(35, lambda: account.attached(cloud))
+            account.exec()
+            self.wait_idle(w)
+            self.assertEqual(w.root, cloud)
+            self.assertIsNone(self.app.activeModalWidget())
+            popen.assert_not_called()
+
+    def test_shared_pages_hide_local_controls_and_restore_review(self):
+        from a1risk.portable import Window
+        from PySide6.QtWidgets import QWidget, QPushButton
+        window = Window(self.root)
+        self.addCleanup(self.dispose_window, window)
+        window.show()
+        self.wait_idle(window)
+        for name in ("a1_print_orders", "a1_print_queue"):
+            page = QWidget()
+            window.pages.addWidget(page)
+            window.extensions._select(name, page)
+            self.assertTrue(window.farm_banner.isVisible())
+            self.assertIn("全部设备", window.windowTitle())
+            window.render(window.info)
+            self.assertFalse(window.record_btn.isVisible())
+            self.assertFalse(window.connect_btn.isVisible())
+            self.assertFalse(any(b.isVisible() and b.text()=="打印机切换"
+                                 for b in window.findChildren(QPushButton)))
+            window.switch(False)
+            self.assertTrue(window.record_btn.isVisible())
+            self.assertFalse(window.farm_banner.isVisible())
+        window.close()
+
+    def test_start_banner_keeps_device_settings_and_hides_after_refresh(self):
+        from a1risk import desktop
+        from a1risk.portable import Window
+
+        self.store.record_run("fixture", {"id": 3, "status": "printing"})
+        live = {"stage": "printing", "source": "fixture", "run": 3}
+        (self.root / "连续采集.json").write_text(json.dumps(live), encoding="utf8")
+        (self.root / "采集服务.log").write_text("sqlite3.OperationalError: database or disk is full\n")
+        rec = desktop.discover.return_value
+        rec.update(host="192.168.1.5", ca="cert", paired_lan=True, watch=False, video_enabled=False)
+        window = Window(self.root)
+        self.addCleanup(self.dispose_window, window)
+        window.show()
+        self.wait_idle(window)
+        self.assertTrue(window.resume_btn.isVisible())
+        self.assertTrue(window.find_btn.isVisible())
+        self.assertIn("磁盘已满", window.reason.text())
+        self.assertIn("状态待核", window.subtitle.text())
+        self.assertIn("状态待核", window.jobs.item(0).text())
+        with patch.object(desktop, "start", side_effect=ValueError("本次连接失败")) as start:
+            window.resume_btn.click()
+            self.assertFalse(window.resume_btn.isEnabled())
+            self.wait_idle(window)
+            start.assert_called_once_with(self.root, code="", host=rec["host"], certificate="cert", watch=False, video=False)
+            self.assertTrue(window.resume_btn.isEnabled())
+            self.assertIn("本次连接失败", window.reason.text())
+        rec.update(paused=True)
+        window.refresh()
+        self.wait_idle(window)
+        with patch.object(window, "pair") as pair:
+            window.resume_btn.click()
+            pair.assert_called_once()
+        rec.update(paused=False, running=True)
+        window.refresh()
+        self.wait_idle(window)
+        self.assertFalse(window.resume_btn.isVisible())
+        self.assertNotIn("待核", window.subtitle.text())
+        rec.update(running=False)
+        window.exiting = True
         window.close()
 
     def test_live_frame_follows_index_not_record_version(self):
@@ -198,8 +488,7 @@ class PortableTests(unittest.TestCase):
         rec = desktop.discover.return_value
         rec.update(running=True, stage="printing", video_enabled=True, camera_frames=0)
         window = Window(self.root)
-        self.addCleanup(window.tray.hide)
-        self.addCleanup(window.deleteLater)
+        self.addCleanup(self.dispose_window, window)
         window.show()
         self.wait_idle(window)
         window.jobs.setCurrentRow(next(i for i, row in enumerate(window.rows)
@@ -268,17 +557,21 @@ class PortableTests(unittest.TestCase):
         from a1risk.portable import Window
 
         window = Window(self.root)
-        self.addCleanup(window.tray.hide)
-        self.addCleanup(window.deleteLater)
+        self.addCleanup(self.dispose_window, window)
         window.show()
         self.wait_idle(window)
 
         def find(parent, text):
             return next(b for b in parent.findChildren(QPushButton) if b.text() == text and b.isVisible())
 
-        fleet = find(window, "多机管理")
+        fleet = find(window, "打印机切换")
         release = find(window, "释放空间")
-        self.assertGreater(release.x(), fleet.x())
+        self.assertTrue(window.pages.currentWidget().isAncestorOf(fleet))
+        window.switch(True)
+        self.assertFalse(fleet.isVisible())
+        self.assertTrue(release.isVisible())
+        window.switch(False)
+        self.assertTrue(fleet.isVisible())
         with patch("a1risk.portable.clean_videos") as clean, patch(
             "a1risk.desktop.discover", return_value={
                 "fleet": [(self.root, "test", False, "ready", "", "", "")],
@@ -298,11 +591,37 @@ class PortableTests(unittest.TestCase):
                 finally:
                     dlg.reject()
 
-            QTimer.singleShot(80, in_fleet)
             fleet.click()
+            self.assertIsNone(self.app.activeModalWidget())
+            QTimer.singleShot(80, in_fleet)
+            find(window, "管理设备").click()
             self.wait_idle(window)
             self.assertEqual(clean.call_count, 2)
             clean.assert_called_with(self.root, parents[0])
+
+    def test_confirmed_contribution_filter_and_detail_survive_reload(self):
+        from a1risk import contributions as c, github
+        from a1risk.portable import Window
+        self.add_run()
+        window = Window(self.root)
+        self.addCleanup(self.dispose_window, window)
+        window.show()
+        self.wait_idle(window)
+        record = window.row["id"]
+        with patch("a1risk.portable.confirm", return_value=True):
+            window.choices["visibly_complete"].click()
+        self.wait_idle(window)
+        for channel in ("training", "originals", "originals"):
+            c.save_receipts(self.store, [record], channel, "d"*64, github.WEB + "/pull/43")
+        window.refresh()
+        self.wait_idle(window)
+        window.tabs[2].click()
+        self.assertEqual(window.jobs.count(), 0)
+        window.tabs[3].click()
+        self.assertEqual(window.jobs.count(), 1)
+        self.assertIn("原件 #43", window.verdict.text())
+        self.assertIn("训练表 #43", window.verdict.text())
+        self.assertEqual(c.review_counts(self.root, with_contributed=True), (0, 0, 1))
 
     def test_native_review_filter_and_exclusion(self):
         from PySide6.QtCore import QTimer
@@ -311,8 +630,7 @@ class PortableTests(unittest.TestCase):
         from a1risk.portable import Window
 
         window = Window(self.root)
-        self.addCleanup(window.tray.hide)
-        self.addCleanup(window.deleteLater)
+        self.addCleanup(self.dispose_window, window)
         window.show()
         self.wait_idle(window)
         self.assertEqual(window.pages.currentIndex(), 0)
@@ -439,8 +757,7 @@ class PortableTests(unittest.TestCase):
             "; printer_model = Bambu Lab A1\n; total filament weight [g] : 2.5\n; max_z_height: 8\nG1 E1\n"
         )
         window = Window(self.root)
-        self.addCleanup(window.deleteLater)
-        self.addCleanup(window.tray.hide)
+        self.addCleanup(self.dispose_window, window)
         window.show()
         self.wait_idle(window)
         window.predict_tab.click()

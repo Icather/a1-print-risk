@@ -1,6 +1,5 @@
 """Local Windows pairing, recorder startup and decoding for the desktop client."""
 
-import hashlib
 import io
 import ipaddress
 import json
@@ -17,8 +16,8 @@ from contextlib import contextmanager
 from datetime import datetime
 from pathlib import Path
 
-from . import bambu_cloud, layer_stats, privacy, recording, updates
-from .local_printer import credentials, telemetry
+from . import bambu_cloud, layer_stats, privacy, recording, recorder_recovery, studio_pairing, updates
+from .local_printer import identity, saved_code, telemetry
 from .pair import target
 from .store import open_store
 from .vision import FRACTIONS
@@ -113,7 +112,7 @@ def new_profile(root, host):
     if not (state(base).get("host") or state(base).get("source")):
         raise ValueError("请先在主库连接第一台 A1")
     if any((state(p).get("host") or profile_host(p)) == host for p in profiles(root)):
-        raise ValueError("这台 A1 已在列表中，请打开对应的窗口")
+        raise ValueError("这台 A1 已在列表中，请在结果标注中切换打印机")
     path = base / "多机" / ("A1-" + host)
     if path.resolve() != path:
         raise ValueError("多机目录不能使用链接")
@@ -132,12 +131,12 @@ def pairing_lock(root):
             try:
                 msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1)
             except OSError as exc:
-                raise ValueError("另一台设备正在配对，请稍后重试") from exc
+                raise RetryLater("另一台设备正在配对，请稍后重试") from exc
         yield
 
 
 def check_identity(root, host, serial):
-    source = "studio-" + hashlib.sha256(serial.encode()).hexdigest()[:12]
+    source = recorder_recovery.source_id(serial)
     for p in profiles(root):
         live = state(p)
         if p == root:
@@ -210,6 +209,7 @@ def discover(root, *, fleet=False, live=None):
                 for conn in p.net_connections(kind="tcp"):
                     if (
                         conn.raddr
+                        and conn.status == psutil.CONN_ESTABLISHED
                         and conn.raddr.port == 8883
                         and ipaddress.ip_address(conn.raddr.ip).is_private
                     ):
@@ -281,6 +281,9 @@ def discover(root, *, fleet=False, live=None):
         "progress": live.get("report", {}).get("mc_percent"),
         "progress_text": print_progress(live),
     }
+    result["paired_lan"] = bool(
+        re.fullmatch(r"studio-[0-9a-f]{12}", live.get("source") or "") and live.get("host") and not cloud
+    )
     if fleet:
         result["fleet"] = []
         result["camera_warnings"] = {}
@@ -307,18 +310,54 @@ def discover(root, *, fleet=False, live=None):
     return result
 
 
-def start(root, host, code, *, certificate="", watch=True, video=True):
+def find_address(root):
+    live = state(root)
+    if not live.get("host") or (root / bambu_cloud.SESSION).exists():
+        raise ValueError("仅支持已配对的局域网打印机。")
+    return address(recorder_recovery.listen(live.get("source", "")))
+
+
+class RetryLater(ValueError):
+    """Temporary connection or process failure. Authentication failures stay manual."""
+
+
+def update_pairing(root, host, code="", *, previous_host, studio=False, guard=None):
+    """Validate and persist a single profile without launching or resuming recording."""
+    return start(root, host, code, previous_host=previous_host, guard=guard,
+                 pair_only=True, use_studio=studio)
+
+
+def start(root, host, code, *, certificate="", watch=True, video=True, previous_host=None,
+          guard=None, pair_only=False, use_studio=None):
     import win32cred
 
     with pairing_lock(root):
         info = discover(root)
-        if info["running"]:
+        if info["running"] or recorder_recovery.worker_locked(root):
             raise ValueError("这个样本库的采集器已经启动")
         if info["cloud"]:
             raise ValueError("此设备已选择拓竹账号模式，请使用桌面版开启记录")
-        host = address(host)
         live = state(root)
-        if (live.get("host") or profile_host(root) or host) != host:
+        source = live.get("source")
+        old = live.get("host") or profile_host(root) or host
+        if use_studio is None:
+            use_studio = (not code and previous_host is None and studio_pairing.enabled(root, source))
+        if use_studio:
+            if not info.get("ca") or not info.get("paired_lan"):
+                raise ValueError("请先完成局域网配对并核对证书。")
+            if guard:
+                guard()
+            host = studio_pairing.address_hint(root, info, source)
+            if previous_host is None:
+                previous_host = old
+        host = address(host)
+        moving = old != host
+        if previous_host is not None and previous_host != old and not (pair_only and not previous_host and not live.get("host") and not profile_host(root)):
+            raise ValueError("设备地址已变化，请刷新后重试。")
+        if pair_only and not source and not code:
+            raise ValueError("首次配对需填写机身上的 8 位配对码。")
+        if moving and not ((previous_host == old == live.get("host") and info.get("paired_lan"))
+                           or (pair_only and not source and code and previous_host == old)):
             raise ValueError("当前库已绑定另一台打印机，请从多机管理添加")
         cert = certificate or info["ca"]
         if not cert:
@@ -345,45 +384,91 @@ def start(root, host, code, *, certificate="", watch=True, video=True):
             pending = Path(temp) / "printer.cer"
             pending.write_bytes(pem)
             try:
-                serial, password, ctx = credentials(host, pending, supplied=code)
+                # A broadcast is only a hint. Verify the device before reading its old secret.
+                serial, ctx = identity(host, pending)
             except Exception as exc:
                 raise ValueError(
-                    "无法核对 A1 身份或读取已保存的访问码，请检查证书、地址和配对信息"
+                    "未能验证 A1。请检查网络、证书和访问码。若地址已变，请点「查找新地址」。"
                 ) from exc
+            if moving and source and source != recorder_recovery.source_id(serial):
+                raise ValueError("新地址的设备身份不符，已保留原地址。")
             check_identity(root, host, serial)
-            pending.replace(cached)
-        q = queue.Queue()
-        client = telemetry(host, serial, password, ctx, q)
-        try:
-            until = time.monotonic() + 15
-            while time.monotonic() < until:
+            if use_studio:
                 try:
-                    event = q.get(timeout=1)
-                except queue.Empty:
-                    continue
-                if event.get("gcode_state"):
-                    break
-            else:
-                raise ValueError("未能获取打印机实时状态，请核对局域网权限")
-        finally:
-            client.disconnect()
-            client.loop_stop()
-        if code:
-            win32cred.CredWrite(
-                {
-                    "Type": win32cred.CRED_TYPE_GENERIC,
-                    "TargetName": target(host),
-                    "UserName": "bblp",
-                    "CredentialBlob": code,
-                    "Persist": win32cred.CRED_PERSIST_LOCAL_MACHINE,
-                },
-                0,
-            )
+                    code = studio_pairing.paired_setting(serial, source)
+                except ValueError:
+                    if pair_only:
+                        raise
+                    # A missing Studio setting must not erase a working suite pairing.
+                    code = ""
+            if guard:
+                guard()
+            try:
+                password = code or saved_code(old)
+            except Exception as exc:
+                raise ValueError("无法读取已保存的访问码，请在连接窗口重新填写。") from exc
+            q = queue.Queue()
+            client = telemetry(host, serial, password, ctx, q)
+            try:
+                until = time.monotonic() + 15
+                while time.monotonic() < until:
+                    try:
+                        event = q.get(timeout=1)
+                    except queue.Empty:
+                        continue
+                    if event.get("connection"):
+                        raise ValueError("打印机拒绝连接或订阅，请核对访问码与局域网权限。")
+                    if event.get("gcode_state"):
+                        break
+                else:
+                    raise RetryLater("未能获取打印机实时状态，请核对访问码和局域网权限")
+            finally:
+                client.disconnect()
+                client.loop_stop()
+            if recorder_recovery.worker_locked(root) or state(root) != live or privacy.paused(root) != info["paused"]:
+                raise ValueError("采集状态已变化，请刷新后重试。")
+            if guard:
+                guard()
+            if not cached.is_file() or cached.read_bytes() != pem:
+                pending.replace(cached)
+        worker = None if pair_only else updates.recorder_executable()
+        state_file = root / "连续采集.json"
+        updated = live
+        if pair_only or moving:
+            from .acceptance import save
+
+            updated = dict(live, host=host, source=recorder_recovery.source_id(serial))
+            if pair_only:
+                updated.pop("last_error", None)
+            if updated != live:
+                existed = state_file.is_file()
+                save(state_file, updated)
+        if code or moving:
+            try:
+                win32cred.CredWrite(
+                    {
+                        "Type": win32cred.CRED_TYPE_GENERIC,
+                        "TargetName": target(host),
+                        "UserName": "bblp",
+                        "CredentialBlob": password,
+                        "Persist": win32cred.CRED_PERSIST_LOCAL_MACHINE,
+                    },
+                    0,
+                )
+            except Exception:
+                if updated != live and state(root) == updated:
+                    if existed:
+                        save(state_file, live)
+                    else:
+                        state_file.unlink(missing_ok=True)
+                raise ValueError("Windows 未保存配对码，请检查当前用户的凭据管理器。") from None
+        if pair_only:
+            return {"host": host, "changed_address": moving}
         folder = live.get("folder") or str(Path(tempfile.gettempdir()) / "bamboo_model")
         # A migrated library may reference another computer's Studio spool.
         if not Path(folder).is_dir():
             folder = str(Path(tempfile.gettempdir()) / "bamboo_model")
-        cmd = [updates.recorder_executable()]
+        cmd = [worker]
         if getattr(sys, "frozen", False):
             cmd.append("--record")
         else:
@@ -401,10 +486,10 @@ def start(root, host, code, *, certificate="", watch=True, video=True):
             "--metadata",
             folder,
         ]
-        return launch(root, cmd)
+        return launch(root, cmd, guard=guard)
 
 
-def start_cloud(root):
+def start_cloud(root, *, guard=None):
     with pairing_lock(root):
         if discover(root)["running"]:
             raise ValueError("此设备已有记录进程")
@@ -415,13 +500,20 @@ def start_cloud(root):
             else ["-m", "a1risk.bambu_cloud"]
         )
         return launch(
-            root, [updates.recorder_executable(), *args, "--live", "--data", str(root)]
+            root, [updates.recorder_executable(), *args, "--live", "--data", str(root)], guard=guard
         )
 
 
-def launch(root, cmd):
-    with open_store(root) as store:
-        privacy.resume(store)
+def launch(root, cmd, *, guard=None):
+    if recorder_recovery.worker_locked(root):
+        raise ValueError("这台设备的采集器已在运行，请刷新状态。")
+    was_paused = privacy.paused(root)
+    if guard is None:
+        with open_store(root) as store:
+            privacy.resume(store)
+    else:
+        # Background recovery must never clear a stop request, even during pairing.
+        guard()
     try:
         with (root / "采集服务.log").open("ab") as log:
             child = subprocess.Popen(
@@ -435,10 +527,12 @@ def launch(root, cmd):
     except subprocess.TimeoutExpired:
         return {"started": True}
     except OSError:
-        privacy.pause(root)
+        if was_paused and not recorder_recovery.worker_locked(root):
+            privacy.pause(root)
         raise
-    privacy.pause(root)
-    raise ValueError("采集器未能启动，请查看设备提示或采集服务日志")
+    if was_paused and not recorder_recovery.worker_locked(root):
+        privacy.pause(root)
+    raise RetryLater("采集器未能启动，请查看设备提示或采集服务日志")
 
 
 def sample_video(path):

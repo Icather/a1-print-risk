@@ -121,6 +121,33 @@ class OriginalUploadUITests(unittest.TestCase):
             dialog.open_last()
             opened.assert_not_called()
 
+    def test_progress_speed_confirmation_and_error(self):
+        from a1risk.transfer import Transfer
+
+        dlg = self.dlg
+        dlg.transfer = Transfer()
+        dlg.transfer.update("上传中", 131072)
+        dlg.progress.show()
+        dlg.speed.show()
+        parts = dlg.transfer.body(bytes(131072))
+        next(parts)
+        next(parts)
+        dlg.show_transfer()
+        self.assertEqual(dlg.progress.value(), 50)
+        self.assertIn("/s", dlg.speed.text())
+        self.assertIn("64.0 KB / 128.0 KB", dlg.speed.text())
+        list(parts)
+        dlg.show_transfer()
+        self.assertIn("等待", dlg.notice.text())
+        self.assertEqual(dlg.progress.value(), 99)
+        dlg.finish_transfer("")
+        self.assertIn("平均上传", dlg.speed.text())
+        self.assertEqual(dlg.progress.value(), 100)
+        dlg.transfer = Transfer()
+        dlg.finish_transfer("failed")
+        self.assertTrue(dlg.progress.isHidden())
+        self.assertTrue(dlg.speed.isHidden())
+
     def test_independent_consents_links_and_repeat_backup(self):
         dlg = self.dlg
         self.login()
@@ -138,7 +165,8 @@ class OriginalUploadUITests(unittest.TestCase):
         dlg.training_send.click()
         self.finish()
         self.assertEqual(self.train_send.call_args.args[1:], ("selected-run", self.train_plan, self.identity))
-        self.assertEqual(self.train_send.call_args.kwargs, {"consent": True})
+        self.assertTrue(self.train_send.call_args.kwargs["consent"])
+        self.assertIsNotNone(self.train_send.call_args.kwargs["progress"])
         self.assertEqual(dlg.training_link, self.training_link)
         self.assertFalse(dlg.training_last.isHidden())
         self.assertFalse(dlg.training_send.isEnabled())
@@ -168,7 +196,8 @@ class OriginalUploadUITests(unittest.TestCase):
         dlg.original_send.click()
         self.finish()
         self.assertEqual(self.send.call_args.args[1:], ("selected-run", self.plan, self.identity))
-        self.assertEqual(self.send.call_args.kwargs, {"consent": True})
+        self.assertTrue(self.send.call_args.kwargs["consent"])
+        self.assertIsNotNone(self.send.call_args.kwargs["progress"])
         self.assertEqual(dlg.original_link, self.original_link)
         self.assertEqual(dlg.training_link, self.training_link)
         self.assertEqual(dlg.link, self.public_link)

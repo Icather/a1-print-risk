@@ -47,10 +47,15 @@ class LocalDashboardTests(unittest.TestCase):
         self.assertIsNone(summary["error"])
 
     def test_local_page_serves_the_versioned_script(self):
-        script_path = "/app.js?v=0.9.3"
+        script_path = "/app.js?v=0.16.5"
+        style_path = "/app.css?v=0.16.5"
         with self.opener.open(self.origin + "/", timeout=5) as response:
             page = response.read().decode()
         self.assertIn(f'src="{script_path}"', page)
+        self.assertIn(f'href="{style_path}"', page)
+        with self.opener.open(self.origin + style_path, timeout=5) as response:
+            self.assertEqual(response.headers.get_content_type(), "text/css")
+            self.assertIn("color-scheme", response.read().decode())
         self.assertNotIn("私下交换", page)
         with self.opener.open(self.origin + script_path, timeout=5) as response:
             script = response.read().decode()
