@@ -133,16 +133,28 @@ def verify(work, previous, packaged):
         queue, orders = "a1_print_queue", "a1_print_orders"
         catalog = result("plugins.catalog")["plugins"]
         assert catalog and all(item["bundled"] for item in catalog)
-        assert result("plugins.install_catalog", plugin_id=queue)["changed"]
-        package = new.parent / "_internal" / "a1risk" / "bundled" / (orders + ".a1plugin")
+        bundled = new.parent / "_internal" / "a1risk" / "bundled"
+        board = "a1_print_board"
+        newer = (bundled / (board + ".a1plugin")).is_file()
+        if newer:
+            assert len(catalog) == 1 and board in str(catalog)
+        else:
+            assert result("plugins.install_catalog", plugin_id=queue)["changed"]
+        switchable = board if newer else orders
+        package = bundled / (switchable + ".a1plugin")
         assert result("plugins.install", path=str(package), sha256=updates.digest(package))["changed"]
-        assert not result("plugins.set_enabled", plugin_id=orders, enabled=False)["enabled"]
-        assert result("plugins.set_enabled", plugin_id=orders, enabled=True)["enabled"]
-        assert result("plugins.remove", plugin_id=orders)["removed"]
+        assert not result("plugins.set_enabled", plugin_id=switchable, enabled=False)["enabled"]
+        assert result("plugins.set_enabled", plugin_id=switchable, enabled=True)["enabled"]
+        assert result("plugins.remove", plugin_id=switchable)["removed"]
         assert not request("app.status")["visible"]
         print("draft, selectors and plugin lifecycle OK", flush=True)
-        saved = result("queue.save_project", name="换版验证")
-        assert "换版验证" in str(result("queue.projects")), saved
+        if newer:
+            assert result("plugins.install_catalog", plugin_id=board)["changed"]
+            saved = result("board.project", name="换版验证", request_id="first-project")
+        else:
+            saved = result("queue.save_project", name="换版验证")
+        listing = "board.overview" if newer else "queue.projects"
+        assert "换版验证" in str(result(listing)), saved
 
         # Repackage only this isolated copy as a higher version. Never publish this archive.
         info = json.loads((new.parent / updates.MANIFEST).read_text("utf8"))
@@ -164,19 +176,27 @@ def verify(work, previous, packaged):
         assert after["version"] == alt and not after["visible"] and after["active_plugin"] == "ai_probe", after
         assert updates.selected(home, updates.WORKER) == old
         assert updates.selected(home, updates.UI) == home / updates.VERSIONS / alt / updates.EXE
-        assert "换版验证" in str(result("queue.projects"))
+        assert "换版验证" in str(result(listing))
         assert result("app.versions")["current"] == alt
         print("hidden update, queue, worker, request status OK", flush=True)
         with Client(new, data) as peer:
             initial = set(peer.catalog())
-            assert "app.restart" in initial and "queue.jobs" in initial and "orders.targets" not in initial
+            assert "app.restart" in initial and "orders.targets" not in initial
             before = peer.notices
-            assert result("plugins.install_catalog", plugin_id=orders)["changed"]
+            if newer:
+                assert "board.tasks" in initial and not any(x.startswith(("queue.", "orders.")) for x in initial)
+                assert result("plugins.set_enabled", plugin_id=board, enabled=False)["changed"]
+            else:
+                assert "queue.jobs" in initial
+                assert result("plugins.install_catalog", plugin_id=orders)["changed"]
             peer.changed(before)
             fresh = set(peer.catalog())
-            assert "orders.targets" in fresh and fresh > initial
+            if newer:
+                assert "board.tasks" not in fresh and fresh < initial
+            else:
+                assert "orders.targets" in fresh and fresh > initial
             before = peer.notices
-            assert result("plugins.set_enabled", plugin_id=orders, enabled=False)["changed"]
+            assert result("plugins.set_enabled", plugin_id=switchable, enabled=newer)["changed"]
             peer.changed(before)
             assert set(peer.catalog()) == initial
             before = peer.notices
@@ -191,7 +211,7 @@ def verify(work, previous, packaged):
             assert set(peer.catalog()) == initial and peer.call("app.status") == after
             assert updates.selected(home, updates.WORKER) == old
             assert updates.selected(home, updates.UI) == ui
-            assert "换版验证" in str(peer.call("queue.projects"))
+            assert "换版验证" in str(peer.call(listing))
             pids_after = {p.pid for p in test_procs(work) if Path(p.exe()) == ui}
             assert len(pids_after) == 1 and pids.isdisjoint(pids_after)
             print("MCP single connection, notices", peer.notices, "PID", pids, "->", pids_after, flush=True)

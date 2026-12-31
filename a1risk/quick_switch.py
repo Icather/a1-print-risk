@@ -22,7 +22,14 @@ def destinations(window):
     for key, entry in window.rail.items.items():
         if not ext.available(key):
             continue
-        if key == "a1_print_queue":
+        if key == "a1_print_board":
+            for name, action, icon_name, keywords in (
+                ("打印看板", "open", "layers", "打印项目 计划 待打 农场 进度 board dykb"),
+                ("添加打印计划", "new", "box", "任务 计划 添加 new plan"),
+                ("打印交接记录", "history", "clock", "进度 实打 交接 AI history"),
+            ):
+                yield name, "打印看板", icon_name, keywords, partial(ext.launch, key, action)
+        elif key == "a1_print_queue":
             for name, action, image, aliases in (
                 ("任务队列", "jobs", "layers", "队列管理 queue rwdl dlgl"),
                 ("设备看板", "devices", "grid", "打印机 devices sbkb"),

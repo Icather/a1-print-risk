@@ -424,12 +424,17 @@ class SettingsPage(QWidget):
 
     def _printers(self, content):
         ext = self.host.extensions
+        board = self._group(content)
+        self.board_group = board.parentWidget()
+        self._action(board, "board", "layers", "打印看板", "查看各项目计划、待打数量和交接记录",
+                     lambda: ext.launch("a1_print_board"), "打开看板")
         farm = self._group(content)
+        self.legacy_farm_group = farm.parentWidget()
         self._action(farm, "settings", "tune", "调度设置", "打印农场的派单规则与清盘提醒",
                      lambda: ext.launch("a1_print_queue", "settings"), "前往调度")
         self._action(farm, "network", "panel", "设备与网络", "查看农场设备、分组与连接状态",
                      lambda: ext.launch("a1_print_queue", "network"), "前往设备")
-        self.missing = button(content, "启用队列管理插件后可使用农场设置", ext.manage, "link")
+        self.missing = button(content, "从插件管理启用打印看板", ext.manage, "link")
         data = self._group(content)
         self._action(data, "fleet", "grid", "多机管理", "管理本机采集的设备、名称和记录", self.fleet, "管理")
         self._action(data, "account", "box", "拓竹账号", "登录与账号设备管理", self.account)
@@ -485,7 +490,10 @@ class SettingsPage(QWidget):
         self.feedback.setStyleSheet("color:#f0b0a7" if error else "")
         self.defaults.setEnabled(prefs != preferences.Preferences())
         enabled = self.host.extensions.available("a1_print_queue")
-        self.missing.setVisible(not enabled)
+        board_enabled = self.host.extensions.available("a1_print_board")
+        self.board_group.setVisible(board_enabled)
+        self.legacy_farm_group.setVisible(enabled and not board_enabled)
+        self.missing.setVisible(not enabled and not board_enabled)
         for name in ("settings", "network"):
             self.actions[name].setEnabled(enabled)
         self.actions["ai"].setEnabled(hasattr(self.host, "ai"))

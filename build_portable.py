@@ -175,7 +175,7 @@ def build(packages=()):
 
             included = folder / "_internal" / "a1risk" / "bundled"
             included.mkdir(parents=True, exist_ok=True)
-            known = {item.key for item in plugin_catalog.catalog()}
+            known = {item.key for item in plugin_catalog.catalog()} | {"a1_print_board"}
             for package in packages:
                 pkg = plugins.inspect_package(package)
                 target = included / (pkg.key + ".a1plugin")

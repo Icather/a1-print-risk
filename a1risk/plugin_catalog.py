@@ -58,6 +58,15 @@ class Release:
 
 
 def catalog():
+    board = Path(__file__).resolve().parent / "bundled" / "a1_print_board.a1plugin"
+    if board.is_file():
+        try:
+            package = plugins.inspect_package(board)
+            if package.key == "a1_print_board" and package.manifest["api"] == 2:
+                return [Release(package.manifest, "Icather/a1-farm-plugin", board.name, package.digest, board)]
+        except (ValueError, OSError):
+            pass
+        return []  # A damaged bundled board must not silently offer the old controller.
     releases = []
     for record in OFFERS:
         offer = Release(**record)

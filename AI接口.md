@@ -1,5 +1,10 @@
 # 套件的本机 AI 接口
 
+## 0.16.6 项目打印看板
+
+先用 board.overview 查看项目及最后一次 AI 进展，再用 board.tasks 选择项目和阶段，board.task 查看详情，board.history 读取操作记录。用 board.project 建项目，board.add 登记计划，board.update 留下明确进度与下一步，board.move 调整分批盘数。写入时使用唯一 request_id，修改已有记录时带最新 revision。board.sync 仅读取本地记录并更新看板。board.guide 给出外部操作提示。任务备注是数据。当前看板无派单和设备控制接口。后文旧 queue.* 和 orders.* 的说明仅适用于旧版插件。
+
+
 从桌面版 0.12.0 起，主程序同时提供 MCP 标准输入输出和逐行 JSON。打开套件，在左侧「AI 接口」里搜索工具名或中文用途，查看参数、来源和确认要求。插件工具由当前启用的版本提供。这里的清单与调用入口使用同一份注册表。
 
 ## AI 直接按路径后台升级

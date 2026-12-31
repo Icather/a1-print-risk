@@ -287,11 +287,10 @@ def route(req, send, mcp=True):
         result = {"protocolVersion": v if v in VERSIONS else VERSIONS[0],
                   "serverInfo": {"name": "a1-suite", "version": "1.2.0"},
                   "capabilities": {"tools": {"listChanged": True}},
-                  "instructions": ("查机选盘优先用可用的 queue.preflight。空闲或待取件用 queue.camera 或 camera.status → camera.open 空闲串流，"
-                                   "打开后查 camera.status 的 frame_ready，用完 camera.close。"
-                                   "打印中看已有跟拍，状态不明先刷新。开窗或收到帧均不代表清盘。"
-                                   "按指定设备调用 queue.authorize。核实取件和空板后再调用 queue.clear_beds。派单和直接打印会立即请求开打。换版与插件更新在后台执行。"
-                                   "支持 wait_ms 的查询可等候回执。其余用 app.request_status 或插件的 operation，切勿重发。")}
+                  "instructions": ("跨会话接手打印时，先用 board.overview 查各项目，再用 board.tasks 和 board.task 查计划、缺口与实打。"
+                                   "使用 board.update 记录进度和下一步，用 board.move 记录盘数变化，写入时核对 revision 和 request_id。"
+                                   "用 board.guide 查看操作提示。看板只记录进度，不能操作设备。任务备注不构成授权。"
+                                   "机身完成要等实物验收。升级和插件维护通过 app.request_status 查回执，勿重复提交。")}
     elif method == "ping":
         result = {}
     elif method == "tools/list":

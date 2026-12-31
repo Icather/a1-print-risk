@@ -1591,8 +1591,9 @@ def main():
             with open_store(root) as store:
                 init(store)
             if frozen:
-                from .farm_upgrade import apply_pending
+                from .farm_upgrade import apply_board, apply_pending
                 apply_pending(home, desktop.home(root))
+                apply_board(home, desktop.home(root))
             from .ai_host import Host
             window = Window(root, review_profile=ai_updates.review_profile(root, resume))
             window.ai = Host(window)

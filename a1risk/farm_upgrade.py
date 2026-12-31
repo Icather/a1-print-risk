@@ -1,4 +1,4 @@
-"""Apply an explicitly staged local farm pair before the desktop creates any pages."""
+"""Apply verified local farm updates or retire the replaced pages before creating the UI."""
 from __future__ import annotations
 
 import json
@@ -118,4 +118,106 @@ def apply_pending(home, data_home, *, registry=None, bundled=None):
             path.unlink(missing_ok=True)
     except OSError:
         pass  # Receipt problems must never prevent desktop startup.
+    return status
+
+
+BOARD = "a1_print_board"
+
+
+def _board_ticket(reg):
+    return reg.root.parent / "board-transition.pending.json"
+
+
+def stage_board(home, data_home, board_digest, *, registry=None):
+    """Stage retirement of exactly the old farm pages replaced by a verified live board."""
+    reg = registry or plugins.Registry()
+    board, enabled = reg.read(BOARD)
+    if not enabled or board.digest != board_digest or board.manifest["version"] != "3.0.0":
+        raise ValueError("请先核对已经启用的打印看板")
+    previous = {}
+    for key in PAIR:
+        if key not in reg.keys():
+            continue
+        pkg, enabled = reg.read(key)
+        if enabled:
+            if pkg.manifest["version"] not in ("2.6.0", "2.6.1"):
+                raise ValueError("检测到不同版本的旧农场，请先核对")
+            previous[key] = pkg.digest
+    if _pending(reg).exists():
+        raise ValueError("另有旧插件更新待办，请先核对")
+    plan = dict(home=str(Path(home).resolve()), data_home=str(Path(data_home).resolve()),
+                previous=previous, approved=board_digest)
+    path = _board_ticket(reg)
+    if path.exists() and json.loads(path.read_bytes()) != plan:
+        raise ValueError("已有不同的看板过渡计划")
+    plugins._atomic(path, json.dumps(plan).encode())
+    return plan
+
+
+def _retire(reg, plan):
+    board, enabled = reg.read(BOARD)
+    if (not enabled or board.digest != plan["approved"] or board.manifest["version"] != "3.0.0"
+            or not set(plan["previous"]).issubset(PAIR)):
+        return "changed"
+    todo = []
+    for key, digest in plan["previous"].items():
+        if key not in reg.keys():
+            return "changed"
+        pkg, on = reg.read(key)
+        if pkg.digest != digest or pkg.manifest["version"] not in ("2.6.0","2.6.1"):
+            return "changed"
+        if on:
+            todo.append(key)
+    touched = []
+    try:
+        for key in todo:
+            reg.enable(key, False)
+            touched.append(key)
+        for key in plan["previous"]:
+            if reg.read(key)[1]:
+                raise ValueError("旧农场入口仍启用")
+    except Exception:
+        for key in reversed(touched):
+            reg.enable(key, True)
+        raise
+    return "installed"
+
+
+def apply_board(home, data_home, *, registry=None):
+    """At cold start only. Never touch printers, active workspaces or legacy queue rows."""
+    reg = registry or plugins.Registry()
+    path = _board_ticket(reg)
+    if not path.is_file():
+        return "none"
+    try:
+        from PySide6.QtCore import QLockFile
+        plan = json.loads(path.read_bytes())
+        if Path(plan["home"]) != Path(home).resolve() or Path(plan["data_home"]) != Path(data_home).resolve():
+            return "other_library"
+        if _pending(reg).exists():
+            return "other_plan"
+        farm = Path(data_home).resolve() / "插件数据" / "a1_local_farm"
+        if farm.resolve() != farm:
+            return "invalid_farm"
+        farm.mkdir(parents=True, exist_ok=True)
+        owner = farm / "管理会话.lock"
+        if owner.exists():
+            return "busy"
+        lock = QLockFile(str(owner))
+        lock.setStaleLockTime(0)
+        if not lock.tryLock(0):
+            return "busy"
+        try:
+            status = _retire(reg, plan)
+        finally:
+            lock.unlock()
+    except Exception:
+        status = "failed"
+    try:
+        plugins._atomic(path.with_name("board-transition.result.json"),
+                        json.dumps({"status": status, "version":"3.0.0"}).encode())
+        if status in ("installed","changed"):
+            path.unlink(missing_ok=True)
+    except OSError:
+        pass
     return status

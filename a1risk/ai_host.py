@@ -467,7 +467,7 @@ class Inspector(QDialog):
         self.copy.clicked.connect(self.copy_config)
         bar.addWidget(self.copy)
         body.addLayout(bar)
-        note = QLabel("只连接可信客户端。同一用户的程序能直接派单并在后台更新软件。标有「人工确认」的操作须在这里批准。")
+        note = QLabel("只连接可信客户端。打印看板记录项目进度，不控制设备。标有「人工确认」的操作须在这里批准。")
         note.setWordWrap(True)
         body.addWidget(note)
         self.search = QLineEdit()
