@@ -14,7 +14,7 @@ from collections import Counter, defaultdict
 from contextlib import closing
 from pathlib import Path
 
-from .annotations import ISSUES
+from .annotations import ISSUES, issue_counts, validate_issue_labels
 
 FORMAT = "a1risk/statistics/1"
 MATERIALS = ("PLA", "PETG", "ABS_ASA", "TPU", "OTHER")
@@ -114,6 +114,10 @@ def _validate_row(row):
     reason = row["reason"]
     _require(reason is None or (target == 1 and type(reason) is str and reason in ISSUES),
              "训练行结果原因无效")
+    if "issue_entries" in row:
+        layers = features.get("layer_count", 50000)
+        _require(type(layers) is int and 1 <= layers <= 50000, "训练行层数无效")
+        validate_issue_labels(row, layers)
 
 
 def read_rows(path):
@@ -157,7 +161,12 @@ def _aggregate(rows, published):
         most = max(counts.values())
         if most * 100 > plates * 30:
             continue
-        classified = sum(row["reason"] not in (None, "other") for row in group)
+        classified = sum(
+            1 for row in group if row["target"] and (
+                row["reason"] not in (None, "other")
+                or any(key != "other" for key in issue_counts(row.get("issue_entries", [])))
+            )
+        )
         table.append({
             "material": material,
             "plates": plates,

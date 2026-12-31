@@ -9,7 +9,7 @@
 - 无关弹窗不会挡住后台任务。需要打开另一个前台表单时可能返回 `dialog_busy`。目标切换、数据修订冲突或任务占用时以回执为准。不要把已提交当成成功。
 - 旧队列 2.6.3 的 `queue.share_stop` 直接停止共享并断开成员，`queue.remove_device` 只移除指定插件独立档案和本机配对。返回 `operation_id` 时用 `queue.operation` 查原操作。打印看板不提供这两项功能。
 
-## 0.17.0 分层标注
+## 0.17.2 分层标注与逐项统计
 
 先用 `records.get` 读取本盘最新的 `id`、`version` 和标注。调用 `records.review` 时整盘只提交一次结果。下面是 `annotation` 参数的示例。
 
@@ -19,7 +19,11 @@
 
 一次提交全部条目，最多 128 条。每条的 `layer` 从 1 开始，不确定填 `null`，`issues` 的顺序代表选择顺序。可另填 `custom_issue`（须包含 `other`）、`onset_frame`（从 0 开始，必须与层号对应）、`regions`（旧视频笔迹）和 `model_strokes`（本条三维笔数）。每盘沿用一个模型，`model_marks.strokes` 按条目顺序拼接。重排带笔迹的条目时须同步重排笔迹并提交完整的 `model_marks`。只改文字时保留各条原有笔数和顺序。
 
-第一条是主项，主因和失败层取自同一条。多条记录从 `annotation.entries` 读取，传统字段只提供主项信息及视频笔迹汇总。编辑时保留每条的 `source_index`，新增条目填 `null`。该序号从 0 开始，只对应当前 `version`，用于核对原有笔迹和已清理录像的帧关联。增删或排序后重新读取最新版本。
+`records.summary` 的 `issue_counts` 统计当前库未排除的人工标注。每条中的每种问题计一次，成品瑕疵也计入。上例的 `warp`、`shift` 和 `underextrusion` 各一次，整盘结果只计一次。
+
+多条记录从 `annotation.entries` 读取，顺序不影响统计。`annotation.issues` 汇总全部类型，同一类型只列一次。各条层号一致时 `annotation.layer` 才给出层号。`reason` 仅在炸单且问题类型唯一时有值。手填内容与关联帧随各自的条目返回。编辑时建议只提交 `annotation.entries` 和必要的关联字段。
+
+编辑时保留每条的 `source_index`，新增条目填 `null`。该序号从 0 开始，只对应当前 `version`，用于核对原有笔迹和已清理录像的帧关联。增删或排序后重新读取最新版本。
 
 只剩一条时仍按旧格式返回。用 `entries` 提交一条可以明确缩减为单条。旧单条请求不能覆盖已有多条记录，省略整个 `annotation` 的直接改判仍会清除本盘全部标注。
 

@@ -12,7 +12,7 @@ from types import SimpleNamespace
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
 from . import calibration, github
-from .annotations import ISSUES
+from .annotations import ISSUES, issue_entries, single_reason
 
 HEX = re.compile("[0-9a-f]{64}")
 FINISHED = ("completed", "failed", "aborted", "cancelled")
@@ -163,12 +163,13 @@ def candidate(row):
     safe = features(raw)
     if not {"layer_count", "max_z_mm", "estimated_grams"} <= safe.keys():
         return None, "缺少必要切片参数"
-    reason = evidence.get("reason") if isinstance(evidence, dict) else None
     failure = row["label"] == "visible_failure"
+    entries = issue_entries(evidence, failure) if row["origin"] == "human" else []
     result = {
         "features": safe,
         "target": int(failure),
-        "reason": reason if failure and reason in REASONS else None,
+        "reason": single_reason(entries) if failure else None,
+        "issue_entries": entries,
     }
     return result, "已复核" if row["origin"] == "human" else "视觉候选"
 

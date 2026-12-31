@@ -40,7 +40,7 @@ from PySide6.QtWidgets import (
 
 from . import calibration, dashboard, desktop, layer_stats, manual_slice, privacy, recorder_recovery, updates
 from .annotation_ui import Review, overlay
-from .annotations import ISSUES, stroke_key
+from .annotations import ISSUES, annotation_entries, stroke_key
 from .bambu_ui import Account
 from .calibration_ui import CalibrationDialog
 from .camera_ui import Cameras
@@ -1104,36 +1104,25 @@ class Window(QMainWindow):
             else ""
         )
         verdict = ""
+        details = []
         if r:
             verdict = "已排除" if r["excluded"] else r["status"]
             if r["label"] in LABELS:
                 verdict += "  ·  " + LABELS[r["label"]]
             note = r["annotation"]
             if note:
-                issues = note["issues"]
                 verdict = "炸单" if r["label"] == "visible_failure" else "成品有瑕疵"
-                entries = note.get("entries")
-                if entries:
-                    verdict += f"  ·  {len(entries)} 条标注"
-                    for entry in entries[:2]:
-                        layer = f"第 {entry['layer']} 层" if entry["layer"] else "层号待定"
-                        names = [entry.get("custom_issue") if k == "other" and entry.get("custom_issue")
-                                 else ISSUES[k] for k in entry["issues"]]
-                        name = names[0] if names else "已标注"
-                        verdict += f"  ·  {layer} {name[:12]}" + ("…" if len(name) > 12 else "")
-                        if len(names) > 1:
-                            verdict += f" 等 {len(names)} 项"
-                    if len(entries) > 2:
-                        verdict += " …"
-                elif issues:
-                    verdict += (
-                        "  ·  "
-                        + (r.get("custom_issue") if issues[0] == "other" and r.get("custom_issue")
-                           else ISSUES[issues[0]])
-                        + (f" 等 {len(issues)} 项" if len(issues) > 1 else "")
-                    )
-                if not entries and note["layer"]:
-                    verdict += f"  ·  第 {note['layer']} 层"
+                entries = annotation_entries(r)
+                for entry in entries:
+                    layer = f"第 {entry['layer']} 层" if entry["layer"] else "层号待定"
+                    names = [entry.get("custom_issue") if k == "other" and entry.get("custom_issue")
+                             else ISSUES[k] for k in entry["issues"]]
+                    details.append(layer + " " + ("、".join(names) or "已标注"))
+                summary = "  ·  ".join(details)
+                if len(summary) > 68:
+                    count = sum(len(e["issues"]) for e in entries)
+                    summary = f"{len(entries)} 条标注  ·  {count} 项问题"
+                verdict += "  ·  " + summary
                 if note["regions"]:
                     verdict += f"  ·  旧视频标记 {len({stroke_key(s) for s in note['regions']})} 帧"
                 if r.get("model_strokes"):
@@ -1145,6 +1134,7 @@ class Window(QMainWindow):
         if r and r.get("contribution"):
             verdict += "  ·  已贡献 " + r["contribution"]
         self.verdict.setText(verdict)
+        self.verdict.setToolTip("\n".join(details) if details else "")
         key = (r["id"], r["version"]) if r else ()
         if capture:
             key += (capture["text"], capture.get("time"), bool(capture.get("jpeg")))
@@ -1211,6 +1201,9 @@ class Window(QMainWindow):
                 self.frames[pct] = pix
         if result.get("clip"):
             onset = self.row.get("onset_frame")
+            if onset is None:
+                onset = min((entry["onset_frame"] for entry in annotation_entries(self.row)
+                             if entry.get("onset_frame") is not None), default=None)
             regions = (self.row.get("annotation") or {}).get("regions", [])
             if onset is None:
                 onset = next(

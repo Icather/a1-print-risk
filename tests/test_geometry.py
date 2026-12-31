@@ -202,13 +202,12 @@ class GeometryTests(unittest.TestCase):
         self.assertEqual(dlg.model.view.strokes, [])
         dlg.entry_list.setCurrentRow(2)
         self.assertEqual(dlg.model.view.strokes, strokes[2:])
-        dlg.promote.click()
         dlg.save()
-        self.assertEqual(dlg.values["model_marks"]["strokes"], [strokes[2], strokes[0]])
+        self.assertEqual(dlg.values["model_marks"]["strokes"], [strokes[0], strokes[2]])
         submit(**dlg.values)
         self.assertEqual(row()["model_strokes"], 2)
         check = edit()
-        for index, expected in enumerate((strokes[2:], strokes[:1], [])):
+        for index, expected in enumerate((strokes[:1], [], strokes[2:])):
             check.entry_list.setCurrentRow(index)
             self.assertEqual(check.model.view.strokes, expected)
         check.reject()

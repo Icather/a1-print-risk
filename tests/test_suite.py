@@ -112,13 +112,14 @@ class SuiteTests(unittest.TestCase):
                 })
                 row = public_row(local_rows(self.db)[0])
                 self.assertEqual(row["custom_issue"], text)
-                self.assertEqual(row["reason"], issues[0])
+                self.assertEqual(row["reason"], "other" if len(issues) == 1 else None)
                 self.assertNotIn("share_annotation", row)
                 data = next(reviewed_rows(self.db))
                 self.assertNotIn(text, json.dumps(data, ensure_ascii=False))
                 self.assertNotIn("custom_issue", data)
                 self.assertNotIn("annotation", data)
-                self.assertEqual(data["reason"], issues[0])
+                self.assertEqual(data["reason"], row["reason"])
+                self.assertEqual(data["issue_entries"], [{"issues": issues, "layer": self.note["layer"]}])
         plain = self.review()
         self.assertIsNone(plain["custom_issue"])
 
@@ -139,7 +140,7 @@ class SuiteTests(unittest.TestCase):
     def test_region_stays_in_local_review_and_correction_replaces_result(self):
         row = self.review()
         self.assertEqual(row["annotation"], self.note)
-        self.assertEqual(row["reason"], "nozzle_blob")
+        self.assertIsNone(row["reason"])
         self.assertNotIn("annotation", next(reviewed_rows(self.db)))
         self.db.observe("local", 1, "human", "legacy", "visibly_complete")
         self.assertEqual(next(reviewed_rows(self.db))["target"], 0)
@@ -154,7 +155,8 @@ class SuiteTests(unittest.TestCase):
         ]
         row = self.review(annotation={"entries": entries})
         note = row["annotation"]
-        self.assertEqual((row["reason"], note["layer"], note["issues"]), ("shift", 42, ["shift", "support"]))
+        self.assertEqual((row["reason"], note["layer"]), (None, None))
+        self.assertCountEqual(note["issues"], ["shift", "support", "warp", "other"])
         self.assertIsNone(row["custom_issue"])
         self.assertEqual(note["regions"], self.note["regions"])
         self.assertEqual([e["layer"] for e in note["entries"]], [42, 8, 42, None])
@@ -163,7 +165,11 @@ class SuiteTests(unittest.TestCase):
         self.assertEqual(self.review(annotation=note)["annotation"], note)
         samples = list(reviewed_rows(self.db))
         self.assertEqual(len(samples), 1)
-        self.assertEqual(samples[0]["reason"], "shift")
+        self.assertIsNone(samples[0]["reason"])
+        self.assertEqual(samples[0]["issue_entries"],
+                         [{"issues": e["issues"], "layer": e["layer"]} for e in entries])
+        self.assertEqual(dict(forecast(self.db, self.gcode)["plates"][1]["reasons"]),
+                         {"warp": 3, "shift": 1, "support": 1, "other": 1})
         self.assertNotIn("左侧局部鼓起", json.dumps(samples, ensure_ascii=False))
         with self.assertRaisesRegex(ValueError, "多条"):
             self.review(annotation=self.note)
@@ -188,6 +194,49 @@ class SuiteTests(unittest.TestCase):
             self.review(annotation={**self.note, "entries": [first, second]})
         self.assertEqual(public_row(local_rows(self.db)[0])["version"], initial["version"])
 
+    def test_all_issue_counts_ignore_order_and_count_plate_once(self):
+        layers = [{"issues": ["warp"], "layer": 8},
+                  {"issues": ["shift", "underextrusion"], "layer": 42}]
+        expected = {"warp": 1, "shift": 1, "underextrusion": 1}
+        for label, failures in (("visible_failure", 1), ("visibly_complete", 0)):
+            for entries in (layers, [{"layer": e["layer"], "issues": e["issues"][::-1]}
+                                     for e in reversed(layers)]):
+                row = self.review(label, {"entries": entries})
+                self.assertIsNone(row["reason"])
+                self.assertIsNone(row["annotation"]["layer"])
+                plate = forecast(self.db, self.gcode)["plates"][1]
+                self.assertEqual(dict(plate["reasons"]), expected)
+                self.assertEqual((plate["same_toolpath_runs"], plate["same_toolpath_failures"]),
+                                 (1, failures))
+                (sample,) = self.db.dataset()
+                self.assertEqual(sample["issue_entries"], entries)
+                self.assertNotIn("issue_entries", sample["features"])
+
+    def test_old_first_entry_summary_is_recomputed_without_writing_evidence(self):
+        entries = [{"issues": ["other"], "layer": 42, "regions": [], "custom_issue": "旧的备注"},
+                   {"issues": ["shift", "warp"], "layer": 8, "regions": []}]
+        old = {"reason": "other", "custom_issue": "旧的备注",
+               "annotation": {"entries": entries, "issues": ["other"], "layer": 42, "regions": []}}
+        self.db.observe("local", 1, "human", "review-v2", "visible_failure", f"{101:064x}", old)
+        raw = local_rows(self.db)[0]
+        row = public_row(raw)
+        self.assertEqual(row["annotation"]["entries"], entries)
+        self.assertCountEqual(row["annotation"]["issues"], ["other", "shift", "warp"])
+        self.assertIsNone(row["reason"])
+        self.assertIsNone(row["custom_issue"])
+        self.assertIsNone(row["annotation"]["layer"])
+        self.assertEqual(dict(forecast(self.db, self.gcode)["plates"][1]["reasons"]),
+                         {"other": 1, "shift": 1, "warp": 1})
+        self.assertEqual(local_rows(self.db)[0]["evidence"], raw["evidence"])
+        self.assertEqual(self.review(annotation=old["annotation"])["annotation"]["issues"],
+                         row["annotation"]["issues"])
+
+    def test_separate_layer_only_entries_do_not_invent_a_problem(self):
+        row = self.review(annotation={"entries": [{"issues": [], "layer": n} for n in (8, 42)]})
+        self.assertEqual(row["annotation"]["issues"], [])
+        self.assertIsNone(row["annotation"]["layer"])
+        self.assertEqual(forecast(self.db, self.gcode)["plates"][1]["reasons"], [])
+
     def test_released_review_keeps_original_frame_and_strokes_only(self):
         from a1risk.annotations import review_annotation
 
@@ -201,7 +250,8 @@ class SuiteTests(unittest.TestCase):
 
         saved = submit(first)
         self.assertEqual(saved["annotation"]["entries"][0]["onset_basis"], "gcode")
-        self.assertEqual(saved["onset_frame"], 5)
+        self.assertEqual(saved["annotation"]["entries"][0]["onset_frame"], 5)
+        self.assertNotIn("onset_frame", saved)
         for change in ({"regions": []}, {"layer": 87}, {"onset_frame": 6}):
             with self.assertRaises(ValueError):
                 submit({**first, **change})
@@ -284,7 +334,7 @@ class SuiteTests(unittest.TestCase):
         self.assertEqual(plate["status"], "insufficient_data")
         self.assertEqual(plate["same_toolpath_runs"], 1)
         self.assertEqual(plate["same_toolpath_failures"], 1)
-        self.assertEqual(plate["reasons"], [("nozzle_blob", 1)])
+        self.assertEqual(dict(plate["reasons"]), {k: 1 for k in self.note["issues"]})
         self.assertNotIn("neighbor_failure_fraction", plate)
         for i in range(2, 5):
             self.add_run(i, f"{1000 + i:064x}")

@@ -7,6 +7,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 
+from .annotations import issue_entries
 from .slices import inspect_slice
 
 SCHEMA = """
@@ -178,7 +179,7 @@ class Store:
 
     def dataset(self, include_vision=False):
         query = """
-            SELECT r.source,r.run,p.package,p.plate,p.toolpath,p.features,o.label,o.origin,o.method
+            SELECT r.source,r.run,p.package,p.plate,p.toolpath,p.features,o.label,o.origin,o.method,o.evidence
             FROM runs r JOIN archives a ON (a.source,a.archive)=(r.source,r.archive)
             JOIN plates p ON p.package=a.package AND p.plate=COALESCE(r.chosen_plate,
                 (SELECT MIN(plate) FROM plates WHERE package=a.package HAVING COUNT(*)=1))
@@ -199,10 +200,13 @@ class Store:
             features = json.loads(row["features"])
             if features.get("printer_model") != "Bambu Lab A1":
                 continue
+            failed = row["label"] == "visible_failure"
+            entries = (issue_entries(json.loads(row["evidence"] or "null"), failed)
+                       if row["origin"] == "human" else [])
             yield {
                 "id": [row["source"], row["run"]], "package_sha256": row["package"],
                 "plate": row["plate"], "group_gcode_sha256": row["toolpath"],
-                "features": features, "target": int(row["label"] == "visible_failure"),
+                "features": features, "target": int(failed), "issue_entries": entries,
                 "label_origin": row["origin"], "label_method": row["method"],
             }
 

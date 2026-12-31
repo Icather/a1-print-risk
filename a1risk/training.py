@@ -11,6 +11,7 @@ from collections import OrderedDict
 from threading import Lock
 
 from . import contributions as c, originals as o, toolpath_stats as stats
+from .annotations import common_layer, issue_entries, single_reason, validate_issue_labels
 from .dashboard import rid
 
 ID = re.compile("[0-9a-f]{32}")
@@ -24,7 +25,7 @@ def token(*items):
 
 def validate_row(row):
     """One strict schema at both the contributor and the receiving boundary."""
-    c.check(isinstance(row, dict) and set(row) == {
+    c.check(isinstance(row, dict) and set(row) - {"issue_entries"} == {
         "sample", "group", "features", "target", "reason", "failure_layer"
     })
     for field in ("sample", "group"):
@@ -46,6 +47,20 @@ def validate_row(row):
     c.check(features["model_extrusion_length_mm"] > 0)
     layer = row["failure_layer"]
     c.check(layer is None or (row["target"] and type(layer) is int and 1 <= layer <= safe["layer_count"]))
+    if "issue_entries" in row:
+        validate_issue_labels(row, safe["layer_count"])
+
+
+def normalized_row(row):
+    """Read old six-field rows and ignore presentation order when comparing labels."""
+    validate_row(row)
+    if "issue_entries" in row:
+        entries = [{"issues": sorted(e["issues"]), "layer": e["layer"]} for e in row["issue_entries"]]
+        entries.sort(key=lambda e: (e["layer"] or 0, e["issues"]))
+    else:
+        reason, layer = row["reason"], row["failure_layer"]
+        entries = [{"issues": [reason] if reason else [], "layer": layer}] if reason or layer else []
+    return {**row, "issue_entries": entries}
 
 
 def decode(index, author):
@@ -124,12 +139,13 @@ def _metrics(path, plate, expected, cancelled):
 
 
 def make_row(author, record, toolpath, features, target, reason, evidence, derived):
-    layer = (evidence.get("annotation") or {}).get("layer") if target else None
+    entries = issue_entries({**evidence, "reason": reason}, target)
     features = {"materials": [], **features}
     row = dict(sample=token("run", author, record), group=token("path", toolpath),
-               features={**features, **derived}, target=target, reason=reason, failure_layer=layer)
-    validate_row(row)
-    return row
+               features={**features, **derived}, target=target, issue_entries=entries,
+               reason=single_reason(entries) if target else None,
+               failure_layer=common_layer(entries) if target else None)
+    return normalized_row(row)
 
 
 def _sources(store, selected, check=False):

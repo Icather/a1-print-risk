@@ -129,6 +129,19 @@ class AggregateTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             aggregate.decode_public(aggregate._encode(valid) + b" ")
 
+    def test_classification_uses_all_issues_but_counts_only_failed_plates(self):
+        records = rows()
+        for i in (0, 1, 2, 7):
+            records[i].update(reason=None, failure_layer=None, issue_entries=[
+                {"issues": ["other"], "layer": 8},
+                {"issues": ["warp", "shift"], "layer": 42},
+            ])
+        public = self.publish(records).read_bytes()
+        material = aggregate.decode_public(public)["rows"][0]
+        self.assertEqual((material["plates"], material["failed"], material["classified_failures"]), (20, 6, 3))
+        self.assertNotIn(b"issue_entries", public)
+        self.assertNotIn(b"warp", public)
+
     def test_training_validation_and_ledger_location(self):
         for key, value in (("sample", "invalid"), ("target", True), ("reason", "custom"),
                            ("device", "bad"), ("contributor", None),

@@ -15,7 +15,7 @@ from pathlib import Path
 
 from . import desktop, privacy, recording, recorder_recovery
 from . import calibration
-from .annotations import FRAME_PCT, review_annotation, validate_model
+from .annotations import FRAME_PCT, annotation_summary, issue_entries, review_annotation, single_reason, validate_model
 from .contributions import (
     FINISHED,
     REASONS,
@@ -56,10 +56,17 @@ def public_row(row, receipts=None):
     group = review_group(row, payload)
     raw = json.loads(row["features"] or "{}")
     evidence = json.loads(row["evidence"] or "null")
-    reason = evidence.get("reason") if isinstance(evidence, dict) else None
     current = isinstance(evidence, dict) and (
         not row["reviewed_video"] or row["reviewed_video"] == row["video"]
     )
+    note = evidence.get("annotation") if current else None
+    grouped = note and note.get("entries")
+    if grouped:
+        # Recompute v0.17.0 summaries in memory, leaving the original evidence intact.
+        note = {**annotation_summary(grouped), "entries": grouped}
+    reason = None
+    if current and row["label"] == "visible_failure":
+        reason = single_reason(issue_entries(evidence, True))
     return {
         "id": record,
         "day": row["ended"] or row["started"],
@@ -78,10 +85,10 @@ def public_row(row, receipts=None):
         "status": status,
         "label": row["label"],
         "origin": row["origin"],
-        "reason": reason if reason in REASONS else None,
-        "annotation": evidence.get("annotation") if current else None,
-        "custom_issue": evidence.get("custom_issue") if current else None,
-        "onset_frame": evidence.get("onset_frame") if current else None,
+        "reason": reason,
+        "annotation": note,
+        "custom_issue": evidence.get("custom_issue") if current and not grouped else None,
+        "onset_frame": evidence.get("onset_frame") if current and not grouped else None,
         "model_strokes": len((evidence.get("model_marks") or {}).get("strokes", [])) if current else 0,
         "excluded": bool(row["excluded"]),
         "usable": bool(payload),
@@ -263,10 +270,8 @@ def api(store, action, data, *, desktop_preview=False):
                         data, prior["layers"], bool(row["video"]), frames, prior,
                         len(evidence.get("model_marks", {}).get("strokes", [])), row["released"],
                     ))
-                    note = evidence["annotation"]
-                    evidence["reason"] = (
-                        (note["issues"] or ["other"])[0] if label == "visible_failure" else None
-                    )
+                    evidence["reason"] = (single_reason(issue_entries(evidence, True))
+                                          if label == "visible_failure" else None)
                 store.observe(
                     row["source"], row["run"], "human", "review-v2", label, row["video"], evidence
                 )
@@ -308,6 +313,7 @@ class Dashboard(BaseHTTPRequestHandler):
             "/app.js?v=0.16.4": ("app.js", "text/javascript"),
             "/app.js?v=0.16.7": ("app.js", "text/javascript"),
             "/app.js?v=0.17.1": ("app.js", "text/javascript"),
+            "/app.js?v=0.17.2": ("app.js", "text/javascript"),
             "/app.css": ("app.css", "text/css"),
             "/app.css?v=0.13.0": ("app.css", "text/css"),
             "/app.css?v=0.14.0": ("app.css", "text/css"),
@@ -320,6 +326,7 @@ class Dashboard(BaseHTTPRequestHandler):
             "/app.css?v=0.16.4": ("app.css", "text/css"),
             "/app.css?v=0.16.7": ("app.css", "text/css"),
             "/app.css?v=0.17.1": ("app.css", "text/css"),
+            "/app.css?v=0.17.2": ("app.css", "text/css"),
         }
         if self.path not in assets or self.headers.get("Host") != self.server.hostport:
             return self.send_error(404)

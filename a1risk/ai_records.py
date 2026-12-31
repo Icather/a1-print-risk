@@ -7,7 +7,7 @@ from pathlib import Path
 
 from . import ai_records_io as files
 from . import calibration, contributions as c, dashboard, desktop, manual_slice
-from .annotations import ISSUES, MAX_ENTRIES, MAX_MARKS, validate_model
+from .annotations import ISSUES, MAX_ENTRIES, MAX_MARKS, issue_counts, issue_entries, validate_model
 from .forecast import forecast
 from .store import LABELS, open_store
 
@@ -56,7 +56,7 @@ ENTRY = obj({**NOTE_FIELDS, 'custom_issue': nullable({'type': 'string', 'maxLeng
              'model_strokes': integer(0, MAX_MARKS),
              'source_index': nullable(integer(0, MAX_ENTRIES - 1))}, 'issues', 'layer')
 ENTRIES = {**array(ENTRY, MAX_ENTRIES), 'minItems': 1,
-           'description': '按标注顺序填写，首条为主标注。每条的 model_strokes 指按顺序分配的三维笔数。'}
+           'description': '同层或不同层的每个问题都计入统计。model_strokes 指按条目顺序分配的三维笔数。'}
 ANNOTATION = {'anyOf': [obj(NOTE_FIELDS, *NOTE_FIELDS), obj({'entries': ENTRIES}, 'entries'),
                         obj({**NOTE_FIELDS, 'entries': ENTRIES}, *NOTE_FIELDS, 'entries')]}
 MODEL_MARKS = obj({'ref': MODEL_REF,
@@ -71,7 +71,7 @@ def tool(name, description, schema, mode='read', *, worker=True):
 
 def ai_tools():
     return [
-        tool('records.summary', '读取当前库的打印、录像、待复核及已贡献计数。', obj({})),
+        tool('records.summary', '读取打印、录像和复核计数。issue_counts 按类型统计未排除的人工标注次数，含成品瑕疵。', obj({})),
         tool('records.list', '分页列出当前设备库历史，可按待复核、可贡献、已贡献分组。',
              obj({**PAGE, 'group': choices('pending', 'ready', 'contributed')})),
         tool('records.show', '在桌面结果标注界面选中指定盘。', obj({'id': ID}, 'id'), 'write', worker=False),
@@ -150,11 +150,17 @@ def record(store, args, *, verify=False):
 def summary(store):
     receipts = c.receipt_index(store.db)
     rows = [dashboard.public_row(row, receipts) for row in library(store)]
+    counts = issue_counts(
+        entry for row in rows
+        if not row['excluded'] and row['origin'] == 'human' and row['state'] in c.FINISHED
+        and row['label'] in ('visibly_complete', 'visible_failure')
+        for entry in issue_entries(row, row['label'] == 'visible_failure')
+    )
     return {'records': len(rows), 'videos': sum(row['video'] for row in rows),
             'pending': sum(row['review_group'] == 'pending' for row in rows),
             'ready': sum(row['review_group'] == 'ready' for row in rows),
             'contributed': sum(bool(row['contribution']) for row in rows),
-            'excluded': sum(row['excluded'] for row in rows)}
+            'excluded': sum(row['excluded'] for row in rows), 'issue_counts': dict(counts)}
 
 
 def compact(row):

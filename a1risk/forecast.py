@@ -2,11 +2,11 @@
 
 import hashlib
 import re
-from collections import Counter
 from math import expm1
 from pathlib import Path
 from zipfile import ZipFile
 
+from .annotations import ISSUES, issue_counts
 from .baseline import coordinates, nearest_groups, reference_groups, score
 from .contributions import reviewed_rows
 from .slices import inspect_slice
@@ -76,8 +76,10 @@ def forecast(store, path):
     }
     for index, plate in plates.items():
         same = [r for r in history if r["group_gcode_sha256"] == plate["gcode_sha256"]]
-        reasons = Counter(r["reason"] or "other" for r in same if r["target"])
-        plate.update(score(groups, plate), reasons=reasons.most_common(3), preview=None)
+        counts = issue_counts(e for r in same for e in r["issue_entries"])
+        reasons = [(key, counts[key]) for key in ISSUES if counts[key]]
+        reasons.sort(key=lambda pair: -pair[1])
+        plate.update(score(groups, plate), reasons=reasons, preview=None)
         if plate["status"] == "experimental_baseline":
             others = {k: v for k, v in groups.items() if k != plate["gcode_sha256"]}
             plate["matches"] = [

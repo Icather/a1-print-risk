@@ -45,9 +45,22 @@ def check(browser, root):
             page.locator("#editLayers").click()
             page.locator(".layer-panel input").first.fill("8")
             page.locator(".layer-issue-grid").get_by_text("翘边", exact=True).click()
+            page.get_by_role("button", name="添加一条标注").click()
+            page.locator(".layer-panel input").first.fill("42")
+            for issue in ("错层", "欠挤出"):
+                page.locator(".layer-issue-grid").get_by_text(issue, exact=True).click()
+            assert "主标注" not in page.locator("#dialog").inner_text()
             page.get_by_role("button", name="保存分层标注").click()
             page.locator("#dialog").wait_for(state="hidden")
             page.locator("#layerSummary").filter(has_text="翘边").wait_for()
+            page.reload()
+            page.locator("#layerSummary").filter(has_text="欠挤出").wait_for()
+            items = page.locator("#layerSummary li").all_inner_texts()
+            assert len(items) == 2 and "翘边" in items[0] and "第 8 层" in items[0], items
+            assert all(word in items[1] for word in ("第 42 层", "错层", "欠挤出")), items
+            with open_store(root) as db:
+                from a1risk.ai_records import summary
+                assert summary(db)["issue_counts"] == {"warp": 1, "shift": 1, "underextrusion": 1}
             assert calls.count("review") == 2 and not dialogs
             page.locator("#pair").click()
             page.get_by_role("button", name="停止设备采集").click()

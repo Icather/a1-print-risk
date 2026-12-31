@@ -2,6 +2,7 @@
 
 import math
 import re
+from collections import Counter
 
 ISSUES = {
     "spaghetti": "炒面",
@@ -146,11 +147,61 @@ def annotation_entries(row):
     }]
 
 
+def issue_entries(evidence, failed):
+    """Keep all human labels, including completed prints. Never copy text, frames or ink."""
+    if not isinstance(evidence, dict):
+        return []
+    if not evidence.get("annotation"):
+        reason = evidence.get("reason")
+        if failed and isinstance(reason, str) and reason in ISSUES:
+            return [{"issues": [reason], "layer": None}]
+        return []
+    entries = []
+    for item in annotation_entries(evidence):
+        if item["issues"] or item["layer"] is not None:
+            # Never forward arbitrary text or metadata from an imported evidence object.
+            label = {"issues": item["issues"], "layer": item["layer"]}
+            validate_annotation({**label, "regions": []}, None, False)
+            entries.append(label)
+    return entries
+
+
+def issue_counts(entries):
+    """Each selected type counts once per annotation, even when layers coincide."""
+    return Counter(key for entry in entries for key in entry["issues"])
+
+
+def single_reason(entries):
+    keys = issue_counts(entries)
+    return next(iter(keys)) if len(keys) == 1 else None
+
+
+def common_layer(entries):
+    layers = {entry["layer"] for entry in entries}
+    return next(iter(layers)) if len(layers) == 1 else None
+
+
+def validate_issue_labels(row, layers):
+    """Check the label-only representation shared by training and statistics."""
+    entries = row["issue_entries"]
+    if not isinstance(entries, list) or len(entries) > MAX_ENTRIES:
+        raise ValueError("问题明细条数无效")
+    for entry in entries:
+        if not isinstance(entry, dict) or set(entry) != {"issues", "layer"}:
+            raise ValueError("问题明细只能包含类型和层号")
+        validate_annotation({**entry, "regions": []}, layers, False)
+    failed = row["target"]
+    if (row["reason"] != (single_reason(entries) if failed else None)
+            or row.get("failure_layer") != (common_layer(entries) if failed else None)):
+        raise ValueError("问题明细与结果字段不一致")
+
+
 def annotation_summary(entries):
-    """Use one entry for both primary cause and layer. The player shows all video ink."""
+    """The summary has no preferred entry. Keep every layer association in entries."""
+    keys = issue_counts(entries)
     return {
-        "issues": entries[0]["issues"],
-        "layer": entries[0]["layer"],
+        "issues": list(keys) if len(entries) == 1 else [key for key in ISSUES if key in keys],
+        "layer": common_layer(entries),
         "regions": [stroke for entry in entries for stroke in entry["regions"]],
     }
 
@@ -248,15 +299,22 @@ def review_annotation(data, layers, has_video, frames, prior, stroke_count, rele
                      != {i: e["regions"] for i, e in enumerate(previous) if e["regions"]}):
         raise ValueError("录像已清理，不能修改原画面笔迹")
     note = annotation_summary(entries)
-    if len(entries) > 1:
-        # The legacy aggregate must also obey the per-plate video ink limits.
+    if len(entries) > 1 and note["regions"]:
+        # Different layer-only entries can have an empty flat summary. Validate
+        # the total ink budget only when there is actually video ink to check.
         validate_annotation(note, layers, has_video, frame_count=frame_count)
-    primary = entries[0]
-    if grouped and (any(k in value and value[k] != v for k, v in note.items())
-                    or any(data.get(k) is not None and data[k] != primary[k]
-                           for k in ("custom_issue", "onset_frame"))):
-        raise ValueError("主标注与分层明细不一致，请刷新后重试")
+    if grouped:
+        # v0.17.0 clients may echo a flat copy of the first entry. Accept an
+        # exact mirror for compatibility, never use it to pick a label or layer.
+        legacy = {**note, "issues": entries[0]["issues"], "layer": entries[0]["layer"]}
+        if (not any(all(value[k] == expected[k] for k in value if k != "entries")
+                    for expected in (note, legacy))
+                or any(data.get(k) is not None and data[k] != entries[0][k]
+                       for k in ("custom_issue", "onset_frame"))):
+            raise ValueError("标注摘要与分层明细不一致，请刷新后重试")
     if len(entries) > 1:
         note["entries"] = entries
-    return {"annotation": note, **{k: primary[k] for k in ("custom_issue", "onset_frame", "onset_basis")
-                                  if primary.get(k) is not None}}
+        return {"annotation": note}
+    (entry,) = entries
+    return {"annotation": note, **{k: entry[k] for k in ("custom_issue", "onset_frame", "onset_basis")
+                                  if entry.get(k) is not None}}

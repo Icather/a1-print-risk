@@ -74,10 +74,12 @@ class RecordToolsTests(unittest.TestCase):
         data_out = Path(self.call('records.export_dataset')['file'])
         line = data_out.read_text(encoding='utf-8')
         self.assertEqual(json.loads(line)['id'], self.key)
+        self.assertEqual(json.loads(line)['issue_entries'], [{'issues': ['warp'], 'layer': 1}])
         self.assertNotIn(self.source, line)
         self.assertNotIn('private-fixture', line)
         self.call('records.exclude', id=self.key, version=reviewed['version'], value=True)
         self.assertEqual(self.call('records.export_dataset')['count'], 0)
+        self.assertEqual(self.call('records.summary')['issue_counts'], {})
 
     def test_forecast_and_model_round_trip(self):
         self.attach()
@@ -106,6 +108,8 @@ class RecordToolsTests(unittest.TestCase):
         current = self.current()
         self.assertEqual(current['annotation']['entries'][1]['custom_issue'], '边沿错位')
         self.assertEqual(current['annotation']['entries'][0]['layer'], 8)
+        self.assertIsNone(current['reason'])
+        self.assertEqual(self.call('records.summary')['issue_counts'], {'warp': 1, 'other': 1})
         self.assertNotIn('annotation', self.call('records.list')['items'][0])
         values.update(version=current['version'], annotation=current['annotation'])
         validate(values, schema)

@@ -731,7 +731,7 @@ class PortableTests(unittest.TestCase):
         dlg.save()
         self.assertIsNone(dlg.values)
         dlg.custom.setText("  接缝鼓包  ")
-        self.assertIn("接缝鼓包", dlg.primary.text())
+        self.assertIn("接缝鼓包", dlg.entry_list.item(0).text())
         self.assertFalse(dlg.options["other"].isEnabled())
         dlg.options["warp"].click()
         dlg.layer.setValue(12)
@@ -743,7 +743,7 @@ class PortableTests(unittest.TestCase):
         self.addCleanup(reopened.deleteLater)
         self.assertEqual(reopened.custom.text(), "接缝鼓包")
         reopened.custom.setText("接缝凹陷")
-        self.assertIn("接缝凹陷", reopened.primary.text())
+        self.assertIn("接缝凹陷", reopened.entry_list.item(0).text())
         reopened.custom.clear()
         self.assertEqual(reopened.issues, ["warp"])
         self.assertTrue(reopened.options["other"].isEnabled())
@@ -751,7 +751,7 @@ class PortableTests(unittest.TestCase):
         self.assertIsNone(reopened.values["custom_issue"])
         self.assertEqual(reopened.values["annotation"]["layer"], 12)
 
-    def test_layer_drafts_save_reopen_promote_and_delete_only_one(self):
+    def test_layer_drafts_save_reopen_and_delete_only_one(self):
         from PySide6.QtCore import Qt
         from PySide6.QtTest import QTest
         from PySide6.QtWidgets import QMessageBox
@@ -801,17 +801,21 @@ class PortableTests(unittest.TestCase):
         reopened.entry_list.setCurrentRow(1)
         self.assertEqual((reopened.layer.value(), reopened.custom.text()), (42, "左后方外壁错位"))
         reopened.layer.setValue(43)
-        reopened.promote.click()
+        self.assertFalse(hasattr(reopened, "promote"))
+        self.assertIn("第 1 条", reopened.entry_list.item(0).text())
+        self.assertIn("第 2 条", reopened.entry_list.item(1).text())
         reopened.outcome.button(1).click()
         row = commit(reopened)
-        self.assertEqual((row["reason"], row["annotation"]["layer"]), ("shift", 43))
-        self.assertEqual(row["annotation"]["entries"][1]["layer"], 8)
+        self.assertEqual((row["reason"], row["annotation"]["layer"]), (None, None))
+        self.assertEqual([e["layer"] for e in row["annotation"]["entries"]], [8, 43])
+        self.assertCountEqual(row["annotation"]["issues"], ["warp", "shift", "other", "underextrusion"])
         cancelled = edit(row)
         cancelled.custom.clear()
         cancelled.layer.setValue(2)
         cancelled.reject()
         self.assertEqual(row, current())
         final = edit(row)
+        final.entry_list.setCurrentRow(1)
         with patch.object(QMessageBox, "question", return_value=QMessageBox.Yes):
             final.remove_entry.click()
         self.assertEqual(final.layer.value(), 8)

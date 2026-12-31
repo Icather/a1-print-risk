@@ -96,7 +96,9 @@ class RecordingTests(unittest.TestCase):
         api(self.store, "exclude", {**self.row(), "value": True})
         row = self.row()
         self.assertEqual(row["label"], "visible_failure")
-        self.assertEqual(row["reason"], "shift")
+        self.assertIsNone(row["reason"])
+        self.assertCountEqual(row["annotation"]["issues"], ["shift", "other"])
+        self.assertEqual(row["custom_issue"], "换料长暂停后错层")
         self.assertIsNone(row["annotation"]["layer"])
         self.assertTrue(row["excluded"])
         self.assertFalse(list(reviewed_rows(self.store)))
@@ -106,7 +108,9 @@ class RecordingTests(unittest.TestCase):
             self.assertEqual(export_dataset(self.store, include_vision)["samples"], 0)
         api(self.store, "exclude", {**row, "value": False})
         self.assertEqual([r["target"] for r in self.store.dataset()], [1])
-        self.assertEqual(len(list(reviewed_rows(self.store))), 1)
+        (sample,) = reviewed_rows(self.store)
+        self.assertEqual(sample["issue_entries"], [{"layer": None, "issues": ["shift", "other"]}])
+        self.assertNotIn("换料长暂停后错层", str(sample))
 
     def test_old_unconfirmed_labels_kept_but_excluded(self):
         self.complete()

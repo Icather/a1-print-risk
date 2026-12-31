@@ -11,7 +11,6 @@ from PySide6.QtWidgets import (
     QLineEdit,
     QListWidget,
     QMessageBox,
-    QSizePolicy,
     QScrollArea,
     QSpinBox,
     QSplitter,
@@ -19,7 +18,7 @@ from PySide6.QtWidgets import (
 )
 
 from .annotations import (
-    CUSTOM_ISSUE_LIMIT, ISSUES, MAX_ENTRIES, SCALE, annotation_entries, annotation_summary,
+    CUSTOM_ISSUE_LIMIT, ISSUES, MAX_ENTRIES, SCALE, annotation_entries,
     custom_issue, stroke_key, validate_annotation,
 )
 from .desktop_ui import button, label, layout
@@ -112,8 +111,8 @@ class Review(QDialog):
         self.resize(min(1410, bounds.width() - 55), min(850, bounds.height() - 72))
         self.setObjectName("review")
         self.entries = deepcopy(annotation_entries(row))
-        for index, entry in enumerate(self.entries):
-            entry["source_index"] = index
+        for source_index, entry in enumerate(self.entries):
+            entry["source_index"] = source_index
         self.was_grouped = len(self.entries) > 1
         self.entry_index = 0
         note = self.entries[0]
@@ -180,13 +179,11 @@ class Review(QDialog):
         actions = layout(horizontal=True, gap=5)
         sidebar.addLayout(actions)
         self.add_entry = button(actions, "＋ 新增标注", self.new_entry, "primary", 1)
-        self.promote = button(actions, "设为主项", self.make_primary, "link")
         self.remove_entry = button(actions, "删除本条", self.delete_entry, "link")
-        for control in (self.add_entry, self.promote, self.remove_entry):
+        for control in (self.add_entry, self.remove_entry):
             control.setAutoDefault(False)
             control.setStyleSheet("padding:6px 8px;")
         self.add_entry.setToolTip("保留当前条目，另填一层或同层的另一种问题。最后一起保存。")
-        self.promote.setToolTip("主项的首个问题和层号用于本盘统计")
         self.entry_list = QListWidget()
         self.entry_list.setAccessibleName("分层标注列表")
         self.entry_list.setFixedSize(346, 96)
@@ -225,8 +222,7 @@ class Review(QDialog):
         self.take.setVisible(bool(self.mapped))
         self.onset_label = label(right, "", "muted", True)
         self.describe_onset()
-        self.primary = label(right, "", "accent")
-        self.primary.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+        label(right, "问题类型（可多选）", "accent")
         manual = layout(horizontal=True, gap=6)
         right.addLayout(manual)
         label(manual, "手动输入", "accent")
@@ -254,13 +250,13 @@ class Review(QDialog):
         self.entry_list.currentRowChanged.connect(self.switch_entry)
         self.model.view.changed.connect(self.refresh_current)
         self.model.loaded.connect(self.refresh_entries)
-        self.update_primary()
+        self.update_issue_controls()
         right.addStretch()
         footer = layout(horizontal=True)
         main.addLayout(footer)
         self.hint = label(
             footer,
-            "一次保存全部标注。加密训练表只取主项的主因和失败层，手填原文与笔迹仅随单独授权的加密原件提供。",
+            "每个问题都计入统计，整盘结果只计一次。手填原文与笔迹仅随单独授权的加密原件提供。",
             "muted",
             True,
             1,
@@ -282,14 +278,13 @@ class Review(QDialog):
     def describe_entry(self, index):
         entry = self.entries[index]
         item = self.entry_list.item(index)
-        prefix = "主项" if index == 0 else f"{index + 1:02}"
         layer = f"第 {entry['layer']} 层" if entry["layer"] else "层号待定"
         names = [entry.get("custom_issue") if k == "other" and entry.get("custom_issue")
                  else ISSUES[k] for k in entry["issues"]]
         title = "、".join(names) or "待选问题"
         count = self.model.stroke_count(entry)
         ink = f" · {count} 笔" if count else ""
-        item.setText(f"{prefix}   {layer}   ·   {title}{ink}")
+        item.setText(f"第 {index + 1} 条   {layer}   ·   {title}{ink}")
         frame = entry.get("onset_frame")
         item.setToolTip(item.text() + (f" · 第 {frame + 1} 帧" if frame is not None else ""))
 
@@ -304,7 +299,6 @@ class Review(QDialog):
             self.entry_list.setCurrentRow(self.entry_index)
         self.add_entry.setEnabled(len(self.entries) < MAX_ENTRIES)
         self.remove_entry.setEnabled(len(self.entries) > 1)
-        self.promote.setEnabled(self.entry_index != 0)
 
     def refresh_current(self):
         # All controls edit the current draft only. Browsing video or the model
@@ -331,7 +325,7 @@ class Review(QDialog):
         for key, option in self.options.items():
             option.setChecked(key in self.issues)
         self.refresh_entries()
-        self.update_primary()
+        self.update_issue_controls()
         self.describe_onset()
         self.hint.setText(self.default_hint)
         self.model.select_entry(entry)
@@ -357,15 +351,6 @@ class Review(QDialog):
         self.switch_entry(len(self.entries) - 1, locate=False)
         self.layer.setFocus()
         self.layer.selectAll()
-
-    def make_primary(self):
-        if not self.entry_index:
-            return
-        if not self.model.view.geo and self.model.stroke_count(self.entries[self.entry_index]):
-            self.hint.setText("请等原标注模型加载后再调整带笔迹的主项。")
-            return
-        self.entries.insert(0, self.entries.pop(self.entry_index))
-        self.switch_entry(0, locate=False)
 
     def delete_entry(self):
         if len(self.entries) < 2:
@@ -479,30 +464,21 @@ class Review(QDialog):
                 self.issues.append("other")
         elif "other" in self.issues and not self.options["other"].isChecked():
             self.issues.remove("other")
-        self.update_primary()
+        self.update_issue_controls()
 
     def toggle(self, key):
         if key in self.issues:
             self.issues.remove(key)
         else:
             self.issues.append(key)
-        self.update_primary()
+        self.update_issue_controls()
 
-    def update_primary(self):
+    def update_issue_controls(self):
         self.refresh_current()
         text = self.custom.text().strip()
         other = self.options["other"]
         other.setEnabled(not text)
         other.setChecked("other" in self.issues and not text)
-        if not self.issues:
-            self.primary.setText("选择问题类型")
-            self.primary.setToolTip("")
-            return
-        key = self.issues[0]
-        name = text if key == "other" and text else ISSUES[key]
-        short = name if len(name) <= 10 else name[:9] + "…"
-        self.primary.setText(f"主要问题  ·  {short}     已选 {len(self.issues)} 项")
-        self.primary.setToolTip(name)
 
     def select(self, pct):
         if not isinstance(pct, tuple):
@@ -546,15 +522,16 @@ class Review(QDialog):
                 if draft.get("custom_issue"):
                     self.custom.setFocus()
                 return
-        note = annotation_summary(entries)
+        self.values = {"label": "visible_failure" if failure else "visibly_complete"}
         if len(entries) > 1 or self.was_grouped:
-            note["entries"] = entries
-        self.values = {
-            "label": "visible_failure" if failure else "visibly_complete",
-            "custom_issue": entries[0]["custom_issue"],
-            "annotation": note,
-            "onset_frame": entries[0]["onset_frame"],
-        }
+            self.values["annotation"] = {"entries": entries}
+        else:
+            (entry,) = entries
+            self.values.update(
+                annotation={k: entry[k] for k in ("issues", "layer", "regions")},
+                custom_issue=entry["custom_issue"],
+                onset_frame=entry["onset_frame"],
+            )
         try:
             self.model.save_into(self.values)
         except ValueError as exc:

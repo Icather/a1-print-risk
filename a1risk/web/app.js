@@ -172,10 +172,10 @@ function showAnnotationSummary(entries) {
   const list=$("layerSummary");
   list.replaceChildren();
   list.hidden=!entries.length;
-  for (const [i,entry] of entries.entries()) {
+  for (const entry of entries) {
     const li=tag(list,"li","");
     const layer=entry.layer == null ? "层号未填" : "第 " + entry.layer + " 层";
-    tag(li,"strong",i===0 && entries.length>1 ? layer + " · 主标注" : layer);
+    tag(li,"strong",layer);
     tag(li,"span",issueNames(entry).join("、") || "问题类型未填");
     const details=annotationDetails(entry);
     if (details) tag(li,"small",details);
@@ -279,9 +279,9 @@ function layerEditor(manual=false) {
     entries.push(blank());
     if (item.reason) entries[0].issues.push(item.reason);
   }
-  if (manual) entries[0].issues=["other", ...entries[0].issues.filter(key=>key!=="other")];
   const maxLayer=Math.min(item.layers || 50000, 50000);
   const body=modal("编辑分层标注");
+  tag(body,"p","每个问题都计入统计，整盘结果只计一次。");
   const resultLabel=tag(body,"label","整盘结果","layer-result");
   const result=tag(resultLabel,"select","");
   for (const [key,name] of [["visible_failure","炸单"],["visibly_complete","成品有瑕疵"]]) {
@@ -300,7 +300,7 @@ function layerEditor(manual=false) {
     activate(entries.length-1).layer.focus();
   });
 
-  function itemTitle(index) { return index===0 ? "主标注" : "标注 " + (index+1); }
+  function itemTitle(index) { return "第 " + (index+1) + " 条标注"; }
   function activate(index) {
     active=index;
     list.replaceChildren();
@@ -344,27 +344,35 @@ function layerEditor(manual=false) {
     updateDetails();
     layer.oninput=()=>{entry.layerInput=layer.value; buttons[active].update(); updateDetails();};
     const choices=tag(panel,"fieldset","","layer-issue-set");
-    tag(choices,"legend","问题类型（可多选，首项为主因）");
+    tag(choices,"legend","问题类型（可多选）");
     const grid=tag(choices,"div","","layer-issue-grid");
     const selectedIssues=tag(panel,"p","","layer-issue-order");
     const custom=field("手动输入问题类型（最多 80 字）",entry.custom_issue ?? "","text",panel);
     custom.maxLength=80;
     custom.placeholder="例如：接缝鼓包";
+    let other;
     const updateIssues=()=>{
       const names=issueNames(entry);
-      selectedIssues.textContent=names.length ? "已选 · " + names.join(" → ") : "尚未选择问题";
-      custom.parentElement.hidden=!entry.issues.includes("other");
+      selectedIssues.textContent=names.length ? "已选 · " + names.join("、") : "尚未选择问题";
+      other.disabled=!!entry.custom_issue;
+      other.checked=!entry.custom_issue && entry.issues.includes("other");
       buttons[active].update();
     };
     for (const [key,name] of Object.entries(reasons)) {
-      const checkbox=field(key==="other" ? "其他或不确定／手动输入" : name,entry.issues.includes(key),"checkbox",grid);
+      const checkbox=field(name,entry.issues.includes(key),"checkbox",grid);
+      if (key==="other") other=checkbox;
       checkbox.onchange=()=>{
         if (checkbox.checked) entry.issues.push(key);
         else entry.issues=entry.issues.filter(issue=>issue!==key);
         updateIssues();
       };
     }
-    custom.oninput=()=>{entry.custom_issue=custom.value.trim() || null; updateIssues();};
+    custom.oninput=()=>{
+      entry.custom_issue=custom.value.trim() || null;
+      if (entry.custom_issue && !entry.issues.includes("other")) entry.issues.push("other");
+      if (!entry.custom_issue && !other.checked) entry.issues=entry.issues.filter(key=>key!=="other");
+      updateIssues();
+    };
     updateIssues();
     return {layer,custom,tab:buttons[active].tab};
   }
@@ -380,12 +388,13 @@ function layerEditor(manual=false) {
         activate(i).layer.focus();
         throw Error(itemTitle(i) + "的层号须填写 1–" + maxLayer + " 的整数，或留空");
       }
-      if (!entry.issues.length && layer==null && !entry.regions.length) {
+      const issues=!entry.issues.length && layer==null && entry.model_strokes ? ["other"] : entry.issues;
+      if (!issues.length && layer==null && !entry.regions.length) {
         activate(i).layer.focus();
         throw Error("请填写" + itemTitle(i) + "的层号或选择问题类型，也可删除空条目");
       }
       return {
-        issues:entry.issues,
+        issues,
         source_index:entry.source_index ?? null,
         layer,
         regions:entry.regions,
@@ -394,12 +403,6 @@ function layerEditor(manual=false) {
         model_strokes:entry.model_strokes
       };
     });
-    if (manual && !payload[0].custom_issue) {
-      const view=activate(0);
-      if (!view.custom.parentElement.hidden) view.custom.focus();
-      else view.tab.focus();
-      throw Error("请在主标注的「其他或不确定／手动输入」里填写问题类型");
-    }
     const controls=[$("close"),save,...body.querySelectorAll("input,button,select")].filter(control=>!control.disabled);
     controls.forEach(control=>{control.disabled=true;});
     try {

@@ -104,7 +104,8 @@ def export_dataset(store, args):
     def write(handle):
         count = 0
         for row in store.dataset(args.get('include_vision', False)):
-            item = {key: row[key] for key in ('plate', 'group_gcode_sha256', 'target', 'label_origin')}
+            item = {key: row[key] for key in ('plate', 'group_gcode_sha256', 'target', 'label_origin',
+                                               'issue_entries')}
             item['id'] = contributions.rid(dict(zip(('source', 'run'), row['id'])))
             item['features'] = contributions.features(row['features'])
             handle.write(contributions.canonical(item).decode() + '\n')

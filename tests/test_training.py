@@ -65,13 +65,69 @@ class ThreeLayers(unittest.TestCase):
         for word in ("secret","unselected","G1 X","recording","video","gcode","date","comment",
                      "custom_issue",self.digest,self.toolpath):
             self.assertNotIn(word, self.plan.index.decode())
-        for k in ("target","label","reason","layer_events","device","time","onset","failure_layer"):
+        for k in ("target","label","reason","layer_events","device","time","onset","failure_layer","issue_entries"):
             with self.assertRaises(ValueError):
                 t.validate_row(dict(r, features={**r["features"], k: 1}))
         with self.assertRaises(ValueError):
             t.validate_row(dict(r, features={**r["features"], "bridge_extrusion_fraction": 1.1}))
         with self.assertRaisesRegex(ValueError,"取消"):
             t.preview(self.store, cancelled=lambda: True)
+
+    def test_layered_issues_round_trip_and_count_once_across_channels(self):
+        with self.store.db as db:
+            db.execute("UPDATE plates SET features=json_set(features, '$.layer_count', 60)")
+        entries = [dict(issues=["other", "warp"], layer=8, custom_issue="private text", regions=[]),
+                   dict(issues=["shift", "underextrusion"], layer=42, regions=[])]
+        evidence = {**self.evidence, "annotation": {**self.evidence["annotation"], "entries": entries}}
+        self.store.observe("secret", 1, "human", "review", "visible_failure", evidence=evidence)
+        plan = t.preview(self.store)
+        (row,) = t.decode(plan.index, c.author(self.store))
+        self.assertEqual((row["target"], row["reason"], row["failure_layer"]), (1, None, None))
+        expected = [{"issues": ["other", "warp"], "layer": 8},
+                    {"issues": ["shift", "underextrusion"], "layer": 42}]
+        self.assertEqual(row["issue_entries"], expected)
+        self.assertNotIn("issue_entries", row["features"])
+        for field in ("secret", "private text", "regions", "custom_issue", "onset_frame"):
+            self.assertNotIn(field, plan.index.decode())
+        o._seal(self.store, plan, self.folder, kind=o.TRAINING)
+        self.assertEqual(ctl.ingest(self.db, self.folder, self.key, "same")["added"], 1)
+        orig = self.root / "original"
+        orig.mkdir()
+        o._seal(self.store, o.preview(self.store), orig)
+        self.assertEqual(ctl.ingest(self.db, orig, self.key, "same", originals=True)["duplicate_or_withdrawn"], 1)
+        ctl.export(self.db, self.root / "out")
+        label = json.loads((self.root / "out" / "标签.jsonl").read_bytes())
+        self.assertEqual(label["issue_entries"], expected)
+        entries.reverse()
+        entries[0]["issues"].reverse()
+        self.store.observe("secret", 1, "human", "review", "visible_failure", evidence=evidence)
+        self.assertEqual(t.preview(self.store).index, plan.index)
+        self.store.observe("secret", 1, "human", "review", "visibly_complete", evidence=evidence)
+        (completed,) = t.decode(t.preview(self.store).index, c.author(self.store))
+        self.assertEqual((completed["target"], completed["issue_entries"]), (0, expected))
+
+    def test_old_rows_and_strict_label_scope(self):
+        data = json.loads(self.plan.index)
+        (row,) = data["records"]
+        (entry,) = row["issue_entries"]
+        for bad in (None, [entry] * 129, [dict(entry, issues=["secret"])],
+                    [dict(entry, layer=True)], [dict(entry, layer=2)],
+                    [dict(entry, issues=["other", "other"])], [dict(entry, custom_issue="secret")],
+                    [dict(entry, regions=[])], [dict(entry, issues=["warp"])], []):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                t.validate_row(dict(row, issue_entries=bad))
+        legacy = {k: v for k, v in row.items() if k != "issue_entries"}
+        old_bytes = c.canonical(dict(data, records=[legacy]))
+        self.assertEqual(t.decode(old_bytes, data["author"]), [legacy])
+        self.assertEqual(t.normalized_row(legacy), row)
+        old = replace(self.plan, index=old_bytes, batch="b" * 64)
+        o._seal(self.store, old, self.folder, kind=o.TRAINING)
+        self.assertEqual(ctl.ingest(self.db, self.folder, self.key, "same")["added"], 1)
+        with self.db:
+            self.db.execute("UPDATE samples SET payload=?", (c.canonical(legacy),))
+        o._seal(self.store, self.plan, self.folder, kind=o.TRAINING)
+        self.assertEqual(ctl.ingest(self.db, self.folder, self.key, "same")["duplicate_or_withdrawn"], 1)
+        self.assertEqual(next(ctl.active(self.db))["issue_entries"], [entry])
 
     def test_consent_bound_to_scope_and_contents(self):
         account = ("tester", 3)
@@ -111,7 +167,7 @@ class ThreeLayers(unittest.TestCase):
         self.assertEqual(ctl.ingest(self.db,orig,self.key,"same",originals=True)["duplicate_or_withdrawn"],1)
         self.assertEqual(len(list(ctl.active(self.db))),1)
         ctl.export(self.db,self.root/"out")
-        for name,keys in (("特征",{"sample","features"}),("标签",{"sample","target","reason","failure_layer"}),
+        for name,keys in (("特征",{"sample","features"}),("标签",{"sample","target","reason","failure_layer","issue_entries"}),
                           ("分组",{"sample","group","family","device","contributor","batch"})):
             data=json.loads((self.root/"out"/(name+".jsonl")).read_bytes())
             self.assertEqual(set(data),keys)

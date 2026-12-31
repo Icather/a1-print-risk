@@ -109,7 +109,7 @@ def ingest(db, folder, key, owner, *, originals=False, replace=False):
         db.execute("INSERT INTO batches VALUES(?,?)", (batch, author))
         for row in rows:
             token = row["sample"]
-            content = c.canonical(row)
+            content = c.canonical(t.normalized_row(row))
             old = db.execute("SELECT device,payload FROM samples WHERE token=?", (token,)).fetchone()
             if old is None:
                 db.execute("INSERT INTO samples VALUES(?,?,?,?,NULL,?)",
@@ -117,7 +117,8 @@ def ingest(db, folder, key, owner, *, originals=False, replace=False):
                 added += 1
             elif old[0] != device:
                 raise ValueError("样本归属冲突")
-            elif old[1] is None or old[1] == content:
+            elif (old[1] is None or old[1] == content
+                  or c.canonical(t.normalized_row(json.loads(old[1]))) == content):
                 held += 1
             elif replace:
                 db.execute("UPDATE samples SET payload=?,batch=? WHERE token=?", (content,batch,token))
@@ -132,8 +133,7 @@ def active(db):
         SELECT s.sample,p.id,d.id,s.batch,s.family,s.payload FROM samples s
         JOIN devices d ON d.id=s.device JOIN people p ON p.alias=d.owner
         WHERE payload IS NOT NULL ORDER BY s.sample"""):
-        record = json.loads(payload)
-        t.validate_row(record)
+        record = t.normalized_row(json.loads(payload))
         yield dict(record, sample=sample, contributor=contributor, device=device,
                    batch=t.token("batch", batch), family=family or record["group"])
 
@@ -145,7 +145,7 @@ def export(db, folder):
         folder/"分组.jsonl").open("xb") as groups:
         for row in active(db):
             for dest, keys in [(features, ("sample","features")),
-                               (labels, ("sample","target","reason","failure_layer")),
+                               (labels, ("sample","target","reason","failure_layer","issue_entries")),
                                (groups, ("sample","group","family","device","contributor","batch"))]:
                 dest.write(c.canonical({k:row[k] for k in keys}) + b"\n")
 
