@@ -34,7 +34,8 @@ class Prediction(QWidget):
         title.addStretch()
         self.plugin_actions = layout(horizontal=True, gap=6)
         title.addLayout(self.plugin_actions)
-        self.retry = button(title, "重新分析", lambda: self.load(self.path))
+        self.retry = button(title, "重新分析", lambda: self.load(self.path, plate=self.requested_plate))
+        self.requested_plate = None
         self.retry.hide()
         button(title, "选择切片", self.choose, "primary")
         self.blank = QWidget()
@@ -45,6 +46,9 @@ class Prediction(QWidget):
         pic.setPixmap(artwork().scaled(380, 318, Qt.KeepAspectRatio, Qt.SmoothTransformation))
         pic.setAlignment(Qt.AlignCenter)
         label(welcome, "把切片文件拖到这里", "title").setAlignment(Qt.AlignCenter)
+        self.load_error = label(welcome, "", "warn", True)
+        self.load_error.setAlignment(Qt.AlignCenter)
+        self.load_error.hide()
         label(welcome, "支持 Bambu Studio 导出的 .gcode.3mf 和文本 .gcode", "muted").setAlignment(
             Qt.AlignCenter
         )
@@ -105,6 +109,8 @@ class Prediction(QWidget):
     def change_printer(self):
         # A forecast uses the selected printer's history. Keep the file for recalculation.
         self.data = self.image = None
+        self.requested_plate = None
+        self.load_error.hide()
         self.results.hide()
         self.blank.show()
         self.retry.setVisible(bool(self.path))
@@ -132,12 +138,18 @@ class Prediction(QWidget):
     def load(self, path, *, plate=None):
         self.path = Path(path)
         self.requested_plate = plate
+        self.load_error.hide()
         self.results.hide()
         if hasattr(self.window, "extensions"):
             self.window.extensions.update_prediction()
         self.blank.show()
-        self.retry.hide()
+        self.retry.show()
+        self.retry.setToolTip(f"重新分析 {self.path.name}")
         self.window.dispatch("forecast", {"path": self.path}, self.loaded, "正在校验切片与历史记录…")
+
+    def failed(self, error):
+        self.load_error.setText(f"{self.path.name} · {error}\n修正原文件后点「重新分析」，或选择其他切片。")
+        self.load_error.show()
 
     def loaded(self, data):
         previous = self.plates.currentData() if self.data and self.data["name"] == data["name"] else None

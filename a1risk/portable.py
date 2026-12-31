@@ -548,7 +548,7 @@ class Window(QMainWindow):
         if bar.tabs.isHidden():
             bar.toggle_choices()
 
-    def switch_printer(self, path):
+    def switch_printer(self, path, *, pair_new=False):
         """Load first, then replace the current device and its view together on the GUI thread."""
         if self.busy or self.exiting or QApplication.activeModalWidget() or getattr(self, "_background_update", None):
             return False
@@ -577,8 +577,16 @@ class Window(QMainWindow):
         for control in self._locked_controls:
             control.setEnabled(False)
         name = desktop.profile_alias(path) or desktop.profile_host(path) or "主库"
+
+        def loaded(info):
+            self.activate_printer(path, info)
+            rec = info["recorder"]
+            if (pair_new and self.root == path and not self.exiting and not QApplication.activeModalWidget()
+                    and not rec.get("running") and not rec.get("paired_lan") and not rec.get("cloud")):
+                self.pair(suggested=desktop.profile_host(path))
+
         self.dispatch("switch_printer", {"app_root": self.app_root, "path": path},
-                      lambda info: self.activate_printer(path, info), f"正在切换至 {name}…")
+                      loaded, f"正在切换至 {name}…")
         return True
 
     def activate_printer(self, path, info):
@@ -620,7 +628,7 @@ class Window(QMainWindow):
         )
         buttons = layout(horizontal=True)
         left.addLayout(buttons)
-        self.start = button(buttons, "连接 A1", self.pair, "primary")
+        self.start = button(buttons, "连接 A1", self.welcome_action, "primary")
         buttons.addStretch()
         left.addStretch()
         art = label(intro, "", stretch=4)
@@ -783,7 +791,7 @@ class Window(QMainWindow):
             "运行中" if rec.get("running") else "未运行"
         )
         frozen = getattr(sys, "frozen", False)
-        dlg = Form(self, "独立升级  ·  只切换界面，不停录")
+        dlg = Form(self, "独立升级  ·  只切换界面，不停录", cancel="关闭")
         dlg.setFixedWidth(560)
         label(dlg.body, f"桌面界面  {current}       独立采集器  {active}", "accent")
         dlg.note(
@@ -841,7 +849,6 @@ class Window(QMainWindow):
         button(dlg.body, f"下次启动采集器时使用 {current}", schedule).setEnabled(
             frozen and current != planned
         )
-        button(dlg.actions, "关闭", dlg.reject)
         if package_path and frozen:
             install()
         else:
@@ -887,6 +894,9 @@ class Window(QMainWindow):
             self.resume_btn.setEnabled(True)
             self.status.setText("本地处理  ·  原件需另行授权 · 录像留在本机")
         if error and action != "frames":
+            if action == "forecast":
+                self.prediction.failed(error)
+                return
             if action in ("connect", "cloud", "find_address"):
                 self.start_error = error
                 self.reason.setText(error)
@@ -976,6 +986,7 @@ class Window(QMainWindow):
         if running:
             self.start_error = ""
         self.recovery_box.setVisible(not running and bool(records or rec.get("paired_lan") or rec.get("cloud") or self.start_error))
+        self.resume_btn.setVisible(bool(records))
         self.find_btn.setVisible(bool(rec.get("paired_lan")))
         self.recorder_note.setText(("记录已关闭" if rec.get("paused") else "采集器未运行")
                                    + ("  ·  " + rec["host"] if rec.get("host") else ""))
@@ -990,6 +1001,8 @@ class Window(QMainWindow):
             self.tip.setText(
                 "记录会自动出现在这里。无录像时请核对实物，缺少切片时可手动关联。"
                 if running
+                else "沿用这台设备的切片监听和录像设置。开启后，打印记录会自动出现在这里。"
+                if self.ready_to_record(rec)
                 else "可用局域网或拓竹账号接入 A1。录像可选，无录像时请本人核对实物并确认反馈准确。"
             )
             self.start.setText(
@@ -997,6 +1010,8 @@ class Window(QMainWindow):
                 if running
                 else "开启云端记录"
                 if rec.get("cloud")
+                else "开启本机记录"
+                if self.ready_to_record(rec)
                 else "连接 A1"
             )
             return
@@ -1273,26 +1288,49 @@ class Window(QMainWindow):
 
     def choose_slice(self):
         row = self.row
+        if not row:
+            return
+        root = self.root
         path, _ = QFileDialog.getOpenFileName(
-            self, "选择本盘实际使用的切片", "", "切片文件 (*.3mf *.gcode)"
+            self, "关联本盘实际使用的切片（单盘直接关联）", "", "切片文件 (*.3mf *.gcode)"
         )
         if not path:
             return
 
         def picked(plates):
-            options = {
-                f"第 {n} 盘  ·  {item['features'].get('layer_count') or '—'} 层": n
-                for n, item in plates.items()
-            }
-            title, ok = QInputDialog.getItem(
-                self, "关联实际打印的切片",
-                f"{local_time(row['day'])} · 记录 {row['id']}\n{Path(path).name}\n"
-                "选择实际打印的盘号。确定后保存在本机，用于预测。",
-                list(options), 0, False,
-            )
-            if not ok:
+            if not plates:
+                QMessageBox.warning(self, NAME, "文件中没有可关联的刀路。")
                 return
-            plate = options[title]
+            if (self.root != root or not self.row or self.row["id"] != row["id"]
+                    or self.row["version"] != row["version"]):
+                QMessageBox.warning(self, NAME, "所选打印记录已变化，请重新选择切片。")
+                return
+            if len(plates) == 1:
+                plate = next(iter(plates))
+                recorded = row.get("chosen_plate") or row.get("plate")
+                if recorded and recorded != plate:
+                    actual = ("单个 G-code，无法核实原盘号" if Path(path).suffix.lower() == ".gcode"
+                              else f"切片只有第 {plate} 盘")
+                    if QMessageBox.question(
+                        self, "核对实际打印的盘号",
+                        f"记录显示第 {recorded} 盘，{actual}。\n仍将 {Path(path).name} 关联到这条记录？",
+                        QMessageBox.Yes | QMessageBox.No, QMessageBox.No,
+                    ) != QMessageBox.Yes:
+                        return
+            else:
+                options = {
+                    f"第 {n} 盘  ·  {item['features'].get('layer_count') or '—'} 层": n
+                    for n, item in plates.items()
+                }
+                title, ok = QInputDialog.getItem(
+                    self, "关联实际打印的切片",
+                    f"{local_time(row['day'])} · 记录 {row['id']}\n{Path(path).name}\n"
+                    "选择实际打印的盘号。确定后保存在本机，用于预测。",
+                    list(options), 0, False,
+                )
+                if not ok:
+                    return
+                plate = options[title]
             self.dispatch(
                 "attach_slice",
                 {
@@ -1332,6 +1370,16 @@ class Window(QMainWindow):
         elif not self.busy and not QApplication.activeModalWidget():
             self.start_recorder()
 
+    @staticmethod
+    def ready_to_record(rec):
+        return bool(rec.get("paired_lan") and rec.get("ca") and rec.get("host"))
+
+    def welcome_action(self):
+        if self.info and self.info["recorder"]["running"]:
+            self.pair()
+        else:
+            self.start_recorder()
+
     def start_recorder(self):
         if self.busy or not self.info or self.info["recorder"]["running"]:
             return
@@ -1346,7 +1394,7 @@ class Window(QMainWindow):
             self.resume_btn.setEnabled(False)
             self.dispatch("cloud", {}, lambda _: self.refresh(), "正在连接拓竹云端…")
             return
-        if not rec.get("paired_lan") or not rec.get("ca"):
+        if not self.ready_to_record(rec):
             self.restore()
             self.pair()
             return
@@ -1409,7 +1457,7 @@ class Window(QMainWindow):
         if len(rec["choices"]) > 1:
             dlg.note("Studio 已连接的地址：" + "、".join(rec["choices"]))
         code = dlg.field("8 位局域网访问码（本机已配对可留空）", password=True)
-        cert = dlg.field("打印机 CA 证书（验证后保存在本机）", rec["ca"])
+        cert = dlg.field("打印机 CA 证书（验证后保存在本机）", rec.get("ca", ""))
         cert.setReadOnly(True)
 
         def choose():

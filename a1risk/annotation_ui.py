@@ -10,6 +10,7 @@ from PySide6.QtWidgets import (
     QGridLayout,
     QLineEdit,
     QListWidget,
+    QMenu,
     QMessageBox,
     QScrollArea,
     QSpinBox,
@@ -102,6 +103,16 @@ class Canvas(QWidget):
         p.end()
 
 
+class EntryList(QListWidget):
+    def mousePressEvent(self, event):
+        # Selecting a different row would seek its stored frame before the
+        # context menu could capture the location the user just found.
+        if event.button() == Qt.RightButton:
+            event.accept()
+            return
+        super().mousePressEvent(event)
+
+
 class Review(QDialog):
     def __init__(self, parent, row, frames, active, fail=True, *, clip=None, index=0):
         super().__init__(parent)
@@ -117,6 +128,8 @@ class Review(QDialog):
         self.entry_index = 0
         note = self.entries[0]
         self.mapped = clip["frames"] if clip else []
+        self.frame_ready = False
+        self.picked_layer = None
         self.onset = note.get("onset_frame")
         self.layers = row["layers"] or max(
             (f.get("total") or 0 for f in self.mapped), default=0
@@ -129,7 +142,7 @@ class Review(QDialog):
         top = layout(horizontal=True)
         main.addLayout(top)
         label(top, "标注问题", "title")
-        label(top, "每条可多选问题，换层请点「新增标注」", "muted")
+        label(top, "找到问题后点右侧「＋」标注当前层，每条可多选问题", "muted")
         top.addStretch()
         self.outcome = QButtonGroup(self)
         for i, text in enumerate(["成品有瑕疵", "炸单"]):
@@ -150,7 +163,7 @@ class Review(QDialog):
             max((f.get("total") or 0 for f in self.mapped), default=0),
             entries=self.entries,
         )
-        self.model.adopt.connect(self.adopt_layer)
+        self.model.layer_picked.connect(self.pick_layer)
         self.finished.connect(lambda *_: self.model.close_session())
         self.panes = QSplitter(Qt.Horizontal)
         self.panes.addWidget(self.canvas)
@@ -164,6 +177,7 @@ class Review(QDialog):
         left.addWidget(self.replay)
         self.replay.shown.connect(self.display)
         self.replay.locating.connect(self.locating)
+        self.replay.missing_layer.connect(self.pick_layer)
         self.finished.connect(lambda *_: self.replay.reset())
         self.frames = {}
         thumb = layout(horizontal=True, gap=4)
@@ -183,9 +197,10 @@ class Review(QDialog):
         for control in (self.add_entry, self.remove_entry):
             control.setAutoDefault(False)
             control.setStyleSheet("padding:6px 8px;")
-        self.add_entry.setToolTip("保留当前条目，另填一层或同层的另一种问题。最后一起保存。")
-        self.entry_list = QListWidget()
+        self.entry_list = EntryList()
         self.entry_list.setAccessibleName("分层标注列表")
+        self.entry_list.setContextMenuPolicy(Qt.CustomContextMenu)
+        self.entry_list.customContextMenuRequested.connect(self.entry_menu)
         self.entry_list.setFixedSize(346, 96)
         self.entry_list.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         self.entry_list.setTextElideMode(Qt.ElideRight)
@@ -218,8 +233,6 @@ class Review(QDialog):
         line.addWidget(self.layer)
         label(line, f"/ {self.layers} 层" if self.layers else "总层数未知", "muted")
         self.layer.valueChanged.connect(self.manual_layer)
-        self.take = button(right, "采用当前画面的上报层号", self.use_frame, "primary")
-        self.take.setVisible(bool(self.mapped))
         self.onset_label = label(right, "", "muted", True)
         self.describe_onset()
         label(right, "问题类型（可多选）", "accent")
@@ -249,7 +262,7 @@ class Review(QDialog):
         self.refresh_entries()
         self.entry_list.currentRowChanged.connect(self.switch_entry)
         self.model.view.changed.connect(self.refresh_current)
-        self.model.loaded.connect(self.refresh_entries)
+        self.model.loaded.connect(self.model_loaded)
         self.update_issue_controls()
         right.addStretch()
         footer = layout(horizontal=True)
@@ -272,7 +285,7 @@ class Review(QDialog):
                 if active in frames and not self.mapped:
                     self.select(active)
             except (OSError, ValueError, IndexError, RuntimeError):
-                self.take.setEnabled(False)
+                self.locating(True)
                 self.hint.setText("无法打开录像，可手动填写层数。")
 
     def describe_entry(self, index):
@@ -286,7 +299,8 @@ class Review(QDialog):
         ink = f" · {count} 笔" if count else ""
         item.setText(f"第 {index + 1} 条   {layer}   ·   {title}{ink}")
         frame = entry.get("onset_frame")
-        item.setToolTip(item.text() + (f" · 第 {frame + 1} 帧" if frame is not None else ""))
+        item.setToolTip(item.text() + (f" · 第 {frame + 1} 帧" if frame is not None else "")
+                        + "\n右键可用当前位置修正本条。")
 
     def refresh_entries(self):
         with QSignalBlocker(self.entry_list):
@@ -297,7 +311,7 @@ class Review(QDialog):
                     self.entry_list.addItem("")
                 self.describe_entry(i)
             self.entry_list.setCurrentRow(self.entry_index)
-        self.add_entry.setEnabled(len(self.entries) < MAX_ENTRIES)
+        self.update_add_button()
         self.remove_entry.setEnabled(len(self.entries) > 1)
 
     def refresh_current(self):
@@ -313,6 +327,8 @@ class Review(QDialog):
         if not 0 <= index < len(self.entries):
             return
         self.replay.pause()
+        if locate:
+            self.picked_layer = None
         self.entry_index = index
         entry = self.entries[index]
         self.issues = entry["issues"]
@@ -338,19 +354,87 @@ class Review(QDialog):
                 self.replay.jump_to_layer(entry["layer"])
         self.update_thumbnails()
 
+    def model_loaded(self):
+        self.picked_layer = None
+        self.refresh_entries()
+
+    def pick_layer(self, layer):
+        # A user-selected toolpath or a gap in the recording can supply a layer,
+        # never the video frame still on screen from the preceding position.
+        self.picked_layer = layer or None
+        self.update_add_button()
+
+    def position_for_entry(self):
+        if self.picked_layer:
+            return self.picked_layer, None
+        if self.frame_ready and self.replay.layer and self.replay.index is not None:
+            return self.replay.layer, self.replay.index
+        return None, None
+
+    def update_add_button(self):
+        layer, frame = self.position_for_entry()
+        seeking = self.replay.pending and not self.replay.play_step
+        invalid = layer and layer > self.layer.maximum()
+        if seeking:
+            text, tip = "正在定位画面…", "定位到原帧后即可标注。"
+        elif invalid:
+            text, tip = "层号超出本盘范围", "请核对模型和录像，或手动填写层号。"
+        elif frame is not None:
+            approx = self.mapped[frame].get("basis") in ("gcode", "ipcam")
+            text = f"＋ 标注{'约' if approx else ''}第 {layer} 层和此帧"
+            tip = f"记下第 {frame + 1} 帧和{'估算' if approx else ''}层号，保留已有标注。"
+        elif layer:
+            text, tip = f"＋ 标注第 {layer} 层", "只记所选层号，不关联录像画面。"
+        else:
+            text, tip = "＋ 新增标注", "当前没有可用层号，可手动填写或留空。"
+        self.add_entry.setText(text)
+        self.add_entry.setToolTip(tip + " 右键标注列表可修正已有条目。")
+        self.add_entry.setEnabled(not seeking and not invalid and len(self.entries) < MAX_ENTRIES)
+
     def new_entry(self):
+        self.replay.pause()
+        if self.replay.pending:
+            return
+        layer, frame = self.position_for_entry()
+        if layer and layer > self.layer.maximum():
+            return
         self.refresh_current()
         for i, entry in enumerate(self.entries):
-            if not (entry["issues"] or entry["layer"] or entry["regions"] or self.model.stroke_count(entry)):
-                self.switch_entry(i)
-                self.hint.setText("请先为这条标注选择问题、填写层号或涂画，再新增下一条。")
+            if entry["issues"] or entry["regions"] or self.model.stroke_count(entry):
+                continue
+            if not entry["layer"] or (entry["layer"], entry.get("onset_frame")) == (layer, frame):
+                break
+        else:
+            if len(self.entries) >= MAX_ENTRIES:
                 return
-        if len(self.entries) >= MAX_ENTRIES:
+            i = len(self.entries)
+            self.entries.append({"issues": [], "regions": [], "model_strokes": 0})
+        self.entries[i].update(layer=layer, onset_frame=frame)
+        self.switch_entry(i, locate=False)
+        if not layer:
+            self.layer.setFocus()
+            self.layer.selectAll()
+
+    def entry_menu(self, point):
+        item = self.entry_list.itemAt(point)
+        if not item:
             return
-        self.entries.append({"issues": [], "layer": None, "regions": [], "model_strokes": 0})
-        self.switch_entry(len(self.entries) - 1, locate=False)
-        self.layer.setFocus()
-        self.layer.selectAll()
+        self.replay.pause()
+        layer, frame = self.position_for_entry()
+        if self.replay.pending or not layer or layer > self.layer.maximum():
+            self.hint.setText("先在录像或刀路中选好层号，再右键修正标注。")
+            return
+        menu = QMenu()
+        detail = f"和第 {frame + 1} 帧" if frame is not None else "（不关联录像）"
+        index = self.entry_list.row(item)
+        action = menu.addAction(f"将第 {index + 1} 条修正为第 {layer} 层{detail}")
+        if menu.exec(self.entry_list.viewport().mapToGlobal(point)) == action:
+            self.correct_entry(index, layer, frame)
+
+    def correct_entry(self, index, layer, frame):
+        self.refresh_current()
+        self.entries[index].update(layer=layer, onset_frame=frame)
+        self.switch_entry(index, locate=False)
 
     def delete_entry(self):
         if len(self.entries) < 2:
@@ -397,32 +481,10 @@ class Review(QDialog):
                 else "层号从 1 起算。普通录像没有层号记录，不确定时请留空。"
             )
 
-    def use_frame(self):
-        self.replay.pause()
-        if self.replay.pending:
-            return
-        layer = self.replay.layer
-        if layer and layer <= self.layer.maximum():
-            self.layer.setValue(layer)
-            self.onset = self.replay.index
-            self.describe_onset()
-            self.refresh_current()
-
-    def adopt_layer(self, layer):
-        if layer > self.layer.maximum():
-            self.hint.setText("所选层超出本盘层数，请核对模型。")
-            return
-        if layer == self.replay.layer and not self.replay.pending:
-            self.use_frame()
-        else:
-            self.onset = None
-            self.layer.setValue(layer)
-            self.describe_onset()
-            self.refresh_current()
-
     def locating(self, busy):
-        layer = self.replay.layer
-        self.take.setEnabled(bool(not busy and layer and layer <= self.layer.maximum()))
+        self.frame_ready = not busy and bool(self.mapped)
+        self.picked_layer = None
+        self.update_add_button()
 
     def display(self, pix, index):
         key = ("frame", index)
@@ -441,17 +503,12 @@ class Review(QDialog):
         self.select(key)
         layer = self.replay.layer
         self.model.video_frame(layer)
-        self.take.setEnabled(
-            bool(not self.replay.pending and layer and layer <= self.layer.maximum())
-        )
-        self.take.setText(
-            f"确认推算的第 {layer} 层和此帧" if layer and self.replay.decoder.inferred else
-            f"用第 {layer} 层和当前帧填报" if layer else "当前画面没有层号"
-        )
 
     def keyPressEvent(self, event):
         # QDialog would otherwise toggle the first outcome button on Return.
-        if (self.custom.hasFocus() or self.layer.hasFocus() or self.entry_list.hasFocus()) and event.key() in (
+        if any(widget.hasFocus() for widget in (
+            self.custom, self.layer, self.entry_list, self.replay.target, self.model.layer
+        )) and event.key() in (
             Qt.Key_Return, Qt.Key_Enter
         ):
             event.accept()

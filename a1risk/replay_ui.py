@@ -4,7 +4,7 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 
 import av
-from PySide6.QtCore import QBuffer, QIODevice, Qt, QTimer, Signal
+from PySide6.QtCore import QBuffer, QIODevice, QSignalBlocker, Qt, QTimer, Signal
 from PySide6.QtGui import QImage, QPixmap
 from PySide6.QtWidgets import QSlider, QSpinBox, QWidget
 
@@ -245,15 +245,18 @@ class Replay(QWidget):
         self.prev = button(tools, "上一帧", lambda: self.seek(self.wanted - 1))
         self.next = button(tools, "下一帧", lambda: self.seek(self.wanted + 1))
         tools.addStretch()
+        self.jump_label = label(tools, "跳至", "muted")
         self.target = QSpinBox()
         self.target.setSuffix(" 层")
         self.target.setKeyboardTracking(False)
         self.target.setMinimumWidth(86)
         self.target.setAccessibleName("要跳转的打印层号")
+        self.target.setToolTip("输入层号后回车，或用上下箭头直接跳转")
+        self.target.lineEdit().textEdited.connect(self.pause)
+        self.target.valueChanged.connect(self.jump_to_layer)
         tools.addWidget(self.target)
-        self.go = button(tools, "跳到层", self.jump, "link")
         self.hint = label(box, "", "muted", True)
-        for b in (self.play, self.prev, self.next, self.go):
+        for b in (self.play, self.prev, self.next):
             b.setAutoDefault(False)
             b.setStyleSheet("padding:5px 9px;")
         self.hide()
@@ -296,9 +299,10 @@ class Replay(QWidget):
         elif clip.get("completed") and last and total > last and not decoder.inferred:
             self.coverage = f"末段缺帧 · 录像只到第 {last}/{total} 层"
         self.local_bar.setVisible(bool(self.first))
-        self.target.setRange(1, total or 50000)
+        with QSignalBlocker(self.target):
+            self.target.setRange(1, total or 50000)
         self.target.setVisible(bool(self.first))
-        self.go.setVisible(bool(self.first))
+        self.jump_label.setVisible(bool(self.first))
         self.position.blockSignals(True)
         self.position.setRange(0, decoder.count - 1)
         self.position.blockSignals(False)
@@ -310,16 +314,13 @@ class Replay(QWidget):
         self.show()
         self.seek(max(0, min(index, decoder.count - 1)))
 
-    def jump(self):
-        self.jump_to_layer(self.target.value())
-
     def jump_to_layer(self, layer):
         self.pause()
         if layer not in self.first:
             self.cancel_request()
             self.missing(layer)
             self.missing_layer.emit(layer)
-            self.hint.setText(f"第 {layer} 层没有留存画面，当前画面未切换。可手动填写层号。")
+            self.hint.setText(f"第 {layer} 层没有留存画面，当前画面未切换。标注时只记录所选层号。")
             return
         self.seek(self.first[layer])
 
@@ -396,7 +397,8 @@ class Replay(QWidget):
     def missing(self, layer):
         if self.index is not None:
             self.set_position(self.index)
-        self.target.setValue(layer)
+        with QSignalBlocker(self.target):
+            self.target.setValue(layer)
         self.local_cursor(layer, 0)
         self.locating.emit(True)
 
@@ -487,7 +489,8 @@ class Replay(QWidget):
             frame = self.decoder.frames[index]
             self.layer = number(frame["layer"])
             if self.layer:
-                self.target.setValue(self.layer)
+                with QSignalBlocker(self.target):
+                    self.target.setValue(self.layer)
             name = f"第 {self.layer} 层" if self.layer else "层号未知"
             if frame.get("basis") == "ipcam":
                 span = frame["time"][11:19]

@@ -210,6 +210,13 @@ class GeometryTests(unittest.TestCase):
         for index, expected in enumerate((strokes[:1], [], strokes[2:])):
             check.entry_list.setCurrentRow(index)
             self.assertEqual(check.model.view.strokes, expected)
+        check.model.layer.setValue(2)
+        self.assertEqual(check.layer.value(), 3)
+        self.assertIn("第 2 层", check.add_entry.text())
+        check.add_entry.click()
+        self.assertEqual((len(check.entries), check.layer.value(), check.onset), (4, 2, None))
+        self.assertEqual(check.model.view.strokes, [])
+        self.assertEqual(check.entries[2]["strokes"], strokes[2:])
         check.reject()
         app.processEvents()
 

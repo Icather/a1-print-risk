@@ -643,12 +643,19 @@ class Captures(unittest.TestCase):
         dlg = Review(None, row, {}, None, clip=clip)
         self.addCleanup(dlg.deleteLater)
         self.wait_frame(dlg.replay)
-        dlg.take.click()
+        self.assertFalse(hasattr(dlg, "take"))
+        self.assertFalse(hasattr(dlg.model, "assign"))
+        self.assertIn("第 37 层", dlg.add_entry.text())
+        dlg.add_entry.click()
+        dlg.add_entry.click()  # Reuse the initial draft, also on an accidental double-click.
+        self.assertEqual((len(dlg.entries), dlg.layer.value(), dlg.onset), (1, 37, 0))
         dlg.options["warp"].click()
         dlg.replay.seek(2)
+        self.assertFalse(dlg.add_entry.isEnabled())
         self.wait_frame(dlg.replay)
+        self.assertEqual((dlg.layer.value(), dlg.onset), (37, 0))
         dlg.add_entry.click()
-        dlg.take.click()
+        self.assertEqual((len(dlg.entries), dlg.layer.value(), dlg.onset, dlg.issues), (2, 38, 2, []))
         dlg.options["shift"].click()
         dlg.save()
         request = dict(id=row["id"], version=row["version"], **dlg.values)
@@ -681,10 +688,69 @@ class Captures(unittest.TestCase):
         self.wait_frame(dlg.replay)
         dlg.entry_list.setCurrentRow(1)
         self.assertIn("第 48 层没有留存", dlg.replay.hint.text())
-        self.assertFalse(dlg.take.isEnabled())
+        self.assertEqual(dlg.position_for_entry(), (48, None))
         dlg.save()
         self.assertEqual([e["onset_frame"] for e in dlg.values["annotation"]["entries"]], [0, None])
         app.processEvents()
+
+    @unittest.skipUnless(importlib.util.find_spec("PySide6"), "desktop dependencies")
+    def test_click_freezes_displayed_frame_and_missing_layer_never_reuses_it(self):
+        os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+        from PySide6.QtCore import Qt
+        from PySide6.QtTest import QTest
+        from PySide6.QtWidgets import QApplication, QMenu
+        from a1risk.annotation_ui import Review
+        from a1risk.dashboard import local_rows, public_row
+        from a1risk.replay_ui import clip_for_row
+
+        app = QApplication.instance() or QApplication([])
+        self.collect()
+        row = public_row(local_rows(self.store)[0])
+        dlg = Review(None, row, {}, None, clip=clip_for_row(self.store, row)["clip"])
+        self.addCleanup(dlg.deleteLater)
+        dlg.show()
+        app.processEvents()
+        self.wait_frame(dlg.replay)
+        dlg.replay.toggle()
+        dlg.replay.tick()
+        self.assertTrue(dlg.replay.play_step)
+        dlg.add_entry.click()
+        self.assertFalse(dlg.replay.pending)
+        self.assertEqual((dlg.onset, dlg.layer.value()), (0, 37))
+        dlg.options["warp"].click()
+        dlg.replay.next.click()
+        self.wait_frame(dlg.replay)
+        dlg.add_entry.click()
+        dlg.options["shift"].click()
+        self.assertEqual((dlg.onset, dlg.layer.value()), (1, 37))
+        self.assertEqual(len(dlg.entries), 2)
+        target = dlg.replay.target
+        target.setFocus()
+        target.selectAll()
+        QTest.keyClicks(target, "39")
+        self.assertEqual(dlg.replay.index, 1)
+        QTest.keyClick(target, Qt.Key_Return)
+        self.assertEqual(dlg.position_for_entry(), (39, None))
+        dlg.add_entry.click()
+        dlg.options["support"].click()
+        self.assertEqual((dlg.layer.value(), dlg.onset), (39, None))
+        target.setValue(40)
+        self.wait_frame(dlg.replay)
+        point = dlg.entry_list.visualItemRect(dlg.entry_list.item(1)).center()
+
+        class PickCorrection(QMenu):
+            def exec(self, *_):
+                return self.actions()[0]
+
+        with patch("a1risk.annotation_ui.QMenu", PickCorrection):
+            QTest.mousePress(dlg.entry_list.viewport(), Qt.RightButton, pos=point)
+            self.assertEqual(dlg.entry_index, 2)
+            dlg.entry_menu(point)
+            QTest.mouseRelease(dlg.entry_list.viewport(), Qt.RightButton, pos=point)
+        self.assertEqual((dlg.entry_index, dlg.onset, dlg.layer.value()), (1, 3, 40))
+        dlg.save()
+        self.assertEqual([(e["layer"], e["onset_frame"], e["issues"]) for e in dlg.values["annotation"]["entries"]],
+                         [(37, 0, ["warp"]), (40, 3, ["shift"]), (39, None, ["support"])])
 
     @unittest.skipUnless(importlib.util.find_spec("PySide6"), "desktop dependencies")
     def test_seek_readonly_video_reopen_and_reject_false_anchor(self):
@@ -719,15 +785,16 @@ class Captures(unittest.TestCase):
         self.wait_frame(dlg.replay)
         self.assertFalse(dlg.replay.local_pos.isEnabled())
         dlg.replay.target.setValue(39)
-        dlg.replay.go.click()
+        self.assertFalse(hasattr(dlg.replay, "go"))
         self.assertIn("没有留存", dlg.replay.hint.text())
         self.assertEqual(dlg.replay.layer, 38)
-        self.assertFalse(dlg.take.isEnabled())
+        self.assertEqual(dlg.position_for_entry(), (39, None))
+        self.assertNotIn("此帧", dlg.add_entry.text())
         dlg.replay.next.click()
         self.wait_frame(dlg.replay)
         self.assertEqual(dlg.replay.layer, 40)
         self.assertIn("39", dlg.replay.hint.text())
-        dlg.take.click()
+        dlg.add_entry.click()
         dlg.toggle("spaghetti")
         QTest.mouseClick(dlg.canvas, Qt.LeftButton, pos=dlg.canvas.rect().center())
         dlg.replay.prev.click()
@@ -735,7 +802,7 @@ class Captures(unittest.TestCase):
         self.assertFalse(dlg.model.undo.isEnabled())
         dlg.layer.setValue(38)
         self.assertIsNone(dlg.onset)
-        dlg.take.click()
+        dlg.correct_entry(0, *dlg.position_for_entry())
         dlg.save()
         self.assertTrue(dlg.values)
         self.assertEqual(dlg.values["annotation"]["regions"], [])

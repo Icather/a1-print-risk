@@ -391,9 +391,9 @@ def manage(window):
         if path:
             window.cameras.toggle(dlg, path, running_by_path[path])
 
-    def launch(path):
+    def launch(path, *, pair_new=False):
         dlg.accept()
-        window.switch_printer(path)
+        window.switch_printer(path, pair_new=pair_new)
 
     def choose():
         if listing.currentRow() >= 0:
@@ -405,7 +405,7 @@ def manage(window):
         except (ValueError, OSError) as exc:
             QMessageBox.warning(dlg, "无法添加设备", str(exc))
             return
-        launch(path)
+        launch(path, pair_new=True)
 
     controls = layout(horizontal=True, gap=8)
     dlg.body.addLayout(controls)
@@ -423,11 +423,11 @@ def manage(window):
     )
     dlg.note("添加另一台打印机")
     host = QLineEdit()
-    host.setPlaceholderText("填写新 A1 的局域网 IPv4 地址，切换后再输入访问码")
+    host.setPlaceholderText("填写新 A1 的局域网 IPv4 地址，下一步输入访问码")
     actions = layout(horizontal=True)
     dlg.body.addLayout(actions)
     actions.addWidget(host, 1)
-    button(actions, "添加 A1", add, "primary")
+    button(actions, "添加并配对 A1", add, "primary")
     listing.setContextMenuPolicy(Qt.CustomContextMenu)
     listing.customContextMenuRequested.connect(device_menu)
     listing.itemDoubleClicked.connect(lambda _: choose())

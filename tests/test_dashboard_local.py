@@ -32,6 +32,26 @@ class LocalDashboardTests(unittest.TestCase):
         with self.opener.open(request, timeout=5) as response:
             return json.load(response)
 
+    def test_resume_uses_saved_options_and_refuses_a_stale_or_incomplete_pairing(self):
+        rec = dict(host="192.168.2.4", running=False, cloud=False, paired_lan=True,
+                   ca="saved-cert", watch=False, video_enabled=False)
+        data = dict(resume=True, host=rec["host"], code="ignored", video=True, watch=True)
+        with patch.object(dashboard.desktop, "start", return_value={}) as start:
+            with patch.object(dashboard.desktop, "discover", return_value=rec):
+                self.post("connect", data)
+            start.assert_called_once_with(self.root, rec["host"], "", certificate="saved-cert",
+                                          watch=False, video=False)
+            start.reset_mock()
+            for change in (dict(host="192.168.2.8"), dict(running=True), dict(cloud=True),
+                           dict(paired_lan=False), dict(ca=""), dict(host="")):
+                with self.subTest(change=change), patch.object(
+                        dashboard.desktop, "discover", return_value={**rec, **change}):
+                    with self.assertRaises(HTTPError) as rejected:
+                        self.post("connect", data)
+                    with rejected.exception as response:
+                        self.assertEqual(response.code, 400)
+            start.assert_not_called()
+
     def test_old_exchange_routes_and_preferences_are_inert(self):
         with open_store(self.root) as store:
             dashboard.configure(store, auto="https://obsolete.invalid", vision="yes",
@@ -47,8 +67,8 @@ class LocalDashboardTests(unittest.TestCase):
         self.assertIsNone(summary["error"])
 
     def test_local_page_serves_the_versioned_script(self):
-        script_path = "/app.js?v=0.17.2"
-        style_path = "/app.css?v=0.17.2"
+        script_path = "/app.js?v=0.17.3"
+        style_path = "/app.css?v=0.17.3"
         with self.opener.open(self.origin + "/", timeout=5) as response:
             page = response.read().decode()
         self.assertIn(f'src="{script_path}"', page)

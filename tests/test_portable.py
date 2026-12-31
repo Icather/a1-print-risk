@@ -384,7 +384,7 @@ class PortableTests(unittest.TestCase):
         def add_another():
             dlg = self.app.activeModalWidget()
             dlg.findChild(QLineEdit).setText("192.168.4.13")
-            next(b for b in dlg.findChildren(QPushButton) if b.text() == "添加 A1").click()
+            next(b for b in dlg.findChildren(QPushButton) if b.text() == "添加并配对 A1").click()
 
         with patch("a1risk.desktop.discover", side_effect=info), patch("subprocess.Popen") as popen:
             w.open_settings()
@@ -397,8 +397,10 @@ class PortableTests(unittest.TestCase):
             self.assertEqual(w.settings_page.actions["root"].toolTip(), str(self.other))
             w.switch(False)
             QTimer.singleShot(40, add_another)
-            w.show_fleet()
-            self.wait_idle(w)
+            with patch.object(w, "pair") as pair:
+                w.show_fleet()
+                self.wait_idle(w)
+                pair.assert_called_once_with(suggested="192.168.4.13")
             self.assertEqual(w.root.name, "A1-192.168.4.13")
             self.assertEqual(w.info["recorder"]["host"], "192.168.4.13")
             cloud = self.other.with_name("云端A1-012345abcdef")
@@ -433,6 +435,97 @@ class PortableTests(unittest.TestCase):
             self.assertTrue(window.record_btn.isVisible())
             self.assertFalse(window.farm_banner.isVisible())
         window.close()
+
+    def test_welcome_resumes_paired_printer_once_and_only_prompts_when_needed(self):
+        from a1risk import desktop
+        from a1risk.portable import Window
+
+        rec = desktop.discover.return_value
+        rec.update(host="192.168.1.5", ca="saved", paired_lan=True, watch=False, video_enabled=False)
+        window = Window(self.root)
+        self.addCleanup(self.dispose_window, window)
+        window.show()
+        self.wait_idle(window)
+        self.assertTrue(window.start.isVisible())
+        self.assertEqual(window.start.text(), "开启本机记录")
+        self.assertFalse(window.resume_btn.isVisible())
+        with patch.object(window, "pair") as pair, patch.object(desktop, "start", return_value={}) as start:
+            window.start.click()
+            window.start.click()
+            self.wait_idle(window)
+            pair.assert_not_called()
+            start.assert_called_once_with(self.root, code="", host=rec["host"], certificate="saved",
+                                          watch=False, video=False)
+            for state, caption in ((dict(running=True), "查看采集状态"),
+                                   (dict(running=False, paired_lan=False), "连接 A1")):
+                rec.update(state)
+                window.refresh()
+                self.wait_idle(window)
+                self.assertEqual(window.start.text(), caption)
+                window.start.click()
+                pair.assert_called_once_with()
+                pair.reset_mock()
+            self.assertEqual(start.call_count, 1)
+
+    def test_upgrade_dialog_has_one_exit_and_escape_also_cancels(self):
+        from PySide6.QtCore import QTimer, Qt
+        from PySide6.QtTest import QTest
+        from PySide6.QtWidgets import QPushButton
+        from a1risk.portable import Window
+
+        window = Window(self.root)
+        self.addCleanup(self.dispose_window, window)
+        self.wait_idle(window)
+        captions = []
+
+        def close_dialog():
+            dlg = self.app.activeModalWidget()
+            controls = [b for b in dlg.findChildren(QPushButton) if b.text() in ("取消", "关闭")]
+            captions.append([b.text() for b in controls])
+            if len(captions) == 1 and controls:
+                controls[0].click()
+            else:
+                QTest.keyClick(dlg, Qt.Key_Escape)
+
+        with patch.object(window, "dispatch") as dispatch:
+            for _ in range(2):
+                QTimer.singleShot(30, close_dialog)
+                window.upgrade_dialog()
+                self.assertIsNone(self.app.activeModalWidget())
+            dispatch.assert_not_called()
+        self.assertEqual(captions, [["关闭"], ["关闭"]])
+
+    def test_one_matching_slice_attaches_directly_while_an_ambiguous_choice_can_be_cancelled(self):
+        from a1risk.portable import Window, QFileDialog, QInputDialog, QMessageBox
+        from test_pipeline import sliced
+
+        self.store.record_run("fixture", {"id": 2, "status": "completed", "plate_id": 4})
+        window = Window(self.root)
+        self.addCleanup(self.dispose_window, window)
+        window.show()
+        self.wait_idle(window)
+        self.assertEqual(window.row["chosen_plate"], 4)
+        self.assertIsNone(window.row["plate"])
+        path = self.root / "sample.gcode.3mf"
+        with (patch.object(QFileDialog, "getOpenFileName", return_value=(str(path), "")),
+              patch.object(QInputDialog, "getItem", return_value=("", False)) as choose,
+              patch.object(QMessageBox, "question", return_value=QMessageBox.No) as conflict):
+            path.write_bytes(sliced((3, 4)))
+            window.choose_slice()
+            self.wait_idle(window)
+            choose.assert_called_once()
+            conflict.assert_not_called()
+            self.assertIsNone(window.row["plate"])
+            path.write_bytes(sliced((3,)))
+            window.choose_slice()
+            self.wait_idle(window)
+            conflict.assert_called_once()
+            self.assertIsNone(window.row["plate"])
+            path.write_bytes(sliced((4,)))
+            window.choose_slice()
+            self.wait_idle(window)
+            self.assertEqual((choose.call_count, conflict.call_count), (1, 1))
+            self.assertEqual(window.row["plate"], 4)
 
     def test_start_banner_keeps_device_settings_and_hides_after_refresh(self):
         from a1risk import desktop
@@ -839,6 +932,31 @@ class PortableTests(unittest.TestCase):
         self.assertEqual((first["issues"], first["layer"]), (["warp", "shift"], 10))
         self.assertEqual((second["issues"], second["layer"]), (["warp"], 31))
         self.assertNotIn("entries", row["annotation"])
+
+    def test_prediction_can_retry_the_same_file_and_plate_after_failure(self):
+        from a1risk.portable import Window, QMessageBox
+        from test_pipeline import sliced
+
+        window = Window(self.root)
+        self.addCleanup(self.dispose_window, window)
+        window.show()
+        self.wait_idle(window)
+        window.predict_tab.click()
+        path = self.root / "retry.3mf"
+        path.write_bytes(b"unfinished")
+        with patch.object(QMessageBox, "warning") as warning:
+            window.prediction.load(path, plate=4)
+            self.wait_idle(window)
+            warning.assert_not_called()
+        self.assertTrue(window.prediction.load_error.isVisible())
+        self.assertIn(path.name, window.prediction.load_error.text())
+        self.assertTrue(window.prediction.retry.isVisible())
+        path.write_bytes(sliced((3, 4)))
+        window.prediction.retry.click()
+        self.wait_idle(window)
+        self.assertTrue(window.prediction.load_error.isHidden())
+        self.assertTrue(window.prediction.results.isVisible())
+        self.assertEqual(window.prediction.plates.currentData(), 4)
 
     def test_prediction_persists_during_refresh(self):
         from a1risk.portable import Window

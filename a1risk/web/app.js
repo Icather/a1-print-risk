@@ -8,6 +8,7 @@ const stateNames = {completed:"机器已完成",failed:"设备报错",aborted:"�
 const finishedStates = new Set(["completed","failed","aborted","cancelled"]);
 const annotationLimit = 128;
 let info, selected, filter = "all", timer, loaded;
+let startingRecorder = false;
 const motionPreference = matchMedia("(prefers-reduced-motion: reduce)");
 const transitions = new WeakMap();
 function reveal(element, distance=4, opacity=.82, duration=165) {
@@ -251,7 +252,8 @@ async function refresh(){
   const ids = new Set(info.records.map(row => row.id));
   for (const id of jobViews.keys()) if (!ids.has(id)) jobViews.delete(id);
   const rec=info.recorder;
-  $("pair").textContent=rec.running?"● 采集器运行中 · "+rec.host:"连接打印机";
+  $("pair").textContent=rec.running?"● 采集器运行中 · "+rec.host:canResume(rec)?"连接设置":"连接打印机";
+  $("start").textContent=rec.running?"查看采集状态":rec.cloud?"查看云端记录说明":canResume(rec)?"开启本机记录":"连接 A1";
   $("record").textContent=rec.running?(rec.paused?"正在停止…":"记录已开 · 点击关闭"):"记录已关 · 点击开启";
   $("record").disabled=rec.running&&rec.paused;
   $("pair").classList.toggle("running", rec.running);
@@ -296,8 +298,10 @@ function layerEditor(manual=false) {
   const panel=tag(editor,"div","","layer-panel");
   let active=0;
   const add=button(sidebar,"添加一条标注",()=>{
-    entries.push(blank());
-    activate(entries.length-1).layer.focus();
+    const empty=entries.findIndex(entry=>!entry.layerInput.trim() && !entry.issues.length &&
+      !entry.custom_issue && !hasStrokes(entry) && entry.onset_frame==null);
+    if (empty<0) entries.push(blank());
+    activate(empty<0 ? entries.length-1 : empty).layer.focus();
   });
 
   function itemTitle(index) { return "第 " + (index+1) + " 条标注"; }
@@ -416,7 +420,32 @@ function layerEditor(manual=false) {
     }
   });
 }
+async function connectRecorder(data,onConnected){
+  if(startingRecorder) return;
+  startingRecorder=true;
+  try {
+    await api("connect",data);
+    onConnected?.();
+    await refresh();
+    message("已启动采集");
+  } finally {
+    startingRecorder=false;
+  }
+}
+function canResume(rec){
+  return Boolean(!rec.running && !rec.cloud && rec.paired_lan && rec.host && rec.ca);
+}
+function startRecorder(){
+  const rec=info?.recorder;
+  if(!rec || startingRecorder) return;
+  if(!canResume(rec)){
+    pair();
+    return;
+  }
+  return connectRecorder({resume:true,host:rec.host});
+}
 function pair(){
+  if(startingRecorder) return;
   const b=modal("连接局域网 A1");
   const rec=info.recorder;
   if(rec.running){
@@ -434,10 +463,10 @@ function pair(){
   if(rec.choices.length>1) tag(b,"p","Studio 当前连接的地址："+rec.choices.join("、"));
   const code=field("局域网访问码（已配对可留空）","","password");
   const video=field("有延时录像时一并归档",rec.video_enabled,"checkbox");
-  action("验证并开始采集",async()=>{
-    await api("connect",{host:ip.value.trim(),code:code.value,video:video.checked});
-    code.value="";$("dialog").close();await refresh();message("已启动采集");
-  });
+  action("验证并开始采集",()=>connectRecorder({host:ip.value.trim(),code:code.value,video:video.checked},()=>{
+    code.value="";
+    if ($("body").contains(code)) $("dialog").close();
+  }));
 }
 function settings(){
   modal("本机设置");
@@ -455,9 +484,10 @@ $("modal").onsubmit=e=>e.preventDefault();
 $("close").onclick=()=>$("dialog").close();
 $("dialog").oncancel=event=>{if ($("close").disabled) event.preventDefault();};
 $("dialog").onclose=()=>{$("body").replaceChildren();$("actions").replaceChildren();};
-for(const id of ["pair","start"])click($(id),pair);
+click($("pair"),pair);
+click($("start"),startRecorder);
 click($("record"),async()=>{
-  if(!info.recorder.running){pair();return;}
+  if(!info.recorder.running) return startRecorder();
   await api("stop");message("正在停止本机记录，不影响打印");await refresh();
   setTimeout(()=>refresh().catch(e=>message(e.message)),1500);
 });

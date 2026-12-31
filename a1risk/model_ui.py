@@ -26,7 +26,7 @@ from .model_view import ModelView
 
 
 class ModelTools(QWidget):
-    adopt = Signal(int)
+    layer_picked = Signal(int)
     loaded = Signal()
 
     def __init__(self, root, row, replay, total, *, entries=None):
@@ -90,9 +90,6 @@ class ModelTools(QWidget):
         self.layer.setMinimumWidth(90)
         self.layer.valueChanged.connect(self.pick_layer)
         line.addWidget(self.layer)
-        self.assign = button(
-            line, "填入此层", lambda: self.adopt.emit(self.layer.value()), "link"
-        )
         paint = layout(horizontal=True, gap=7)
         box.addLayout(paint)
         self.mode = QButtonGroup(self)
@@ -114,7 +111,7 @@ class ModelTools(QWidget):
         self.count = label(paint, "尚未涂画", "muted")
         self.undo = button(paint, "撤销", lambda: self.view.erase())
         self.clear = button(paint, "清空本层", lambda: self.view.erase(True))
-        for b in (self.open, self.assign, self.views, self.fit, self.rotate, self.paint, self.undo, self.clear):
+        for b in (self.open, self.views, self.fit, self.rotate, self.paint, self.undo, self.clear):
             b.setStyleSheet("padding:5px 9px;")
             b.setAutoDefault(False)
         self.note = label(
@@ -133,7 +130,7 @@ class ModelTools(QWidget):
     def enable(self):
         ready = self.view.geo is not None
         sliced = ready and bool(self.view.geo.layers)
-        for control in (self.layer, self.slider, self.only, self.assign):
+        for control in (self.layer, self.slider, self.only):
             control.setEnabled(sliced)
         for control in (self.fit, self.views, self.rotate, self.paint):
             control.setEnabled(ready)
@@ -351,6 +348,7 @@ class ModelTools(QWidget):
         self.prefer_link = enabled
         if enabled and self.link.isEnabled():
             self.show_layer(self.replay.layer)
+            self.layer_picked.emit(0)
 
     def video_frame(self, n):
         self.last_video = n
@@ -366,6 +364,7 @@ class ModelTools(QWidget):
         self.replay.pause()
         self.show_layer(n)
         if not self.link.isEnabled() or not self.link.isChecked():
+            self.layer_picked.emit(n)
             return
         if n in self.replay.first:
             self.replay.drag(self.replay.first[n])
@@ -373,6 +372,7 @@ class ModelTools(QWidget):
             self.replay.cancel_request()
             self.replay.missing(n)
             self.replay.hint.setText(f"第 {n} 层无画面，视频保持原位置，三维区已切换。")
+            self.layer_picked.emit(n)
 
     def save_into(self, values):
         if self.future and self.requested and self.check.isActive():

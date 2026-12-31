@@ -71,6 +71,7 @@ def public_row(row, receipts=None):
         "id": record,
         "day": row["ended"] or row["started"],
         "plate": row["plate"],
+        "chosen_plate": row["chosen_plate"] if "chosen_plate" in row.keys() else None,
         "state": row["state"],
         "layers": raw.get("layer_count"),
         "grams": raw.get("estimated_grams"),
@@ -200,6 +201,15 @@ def api(store, action, data, *, desktop_preview=False):
             "model": prefs.get("model", ""),
         }
     if action == "connect":
+        if data.get("resume") is True:
+            info = desktop.discover(store.root)
+            if (info.get("running") or info.get("cloud") or not info.get("paired_lan")
+                    or not info.get("ca") or not info.get("host") or info["host"] != data.get("host")):
+                raise ValueError("配对或记录状态已变化，请刷新后重试。")
+            return desktop.start(
+                store.root, info["host"], "", certificate=info["ca"],
+                watch=info["watch"], video=info["video_enabled"],
+            )
         return desktop.start(
             store.root, data["host"], data.get("code", ""), video=data.get("video", True) is True
         )
@@ -314,6 +324,7 @@ class Dashboard(BaseHTTPRequestHandler):
             "/app.js?v=0.16.7": ("app.js", "text/javascript"),
             "/app.js?v=0.17.1": ("app.js", "text/javascript"),
             "/app.js?v=0.17.2": ("app.js", "text/javascript"),
+            "/app.js?v=0.17.3": ("app.js", "text/javascript"),
             "/app.css": ("app.css", "text/css"),
             "/app.css?v=0.13.0": ("app.css", "text/css"),
             "/app.css?v=0.14.0": ("app.css", "text/css"),
@@ -327,6 +338,7 @@ class Dashboard(BaseHTTPRequestHandler):
             "/app.css?v=0.16.7": ("app.css", "text/css"),
             "/app.css?v=0.17.1": ("app.css", "text/css"),
             "/app.css?v=0.17.2": ("app.css", "text/css"),
+            "/app.css?v=0.17.3": ("app.css", "text/css"),
         }
         if self.path not in assets or self.headers.get("Host") != self.server.hostport:
             return self.send_error(404)
