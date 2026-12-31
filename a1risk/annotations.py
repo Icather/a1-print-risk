@@ -23,6 +23,7 @@ ISSUES = {
 }
 FRAME_PCT = (12, 35, 60, 82, 95)
 CUSTOM_ISSUE_LIMIT = 80
+MAX_ENTRIES = 128
 MAX_STROKES = 64
 MAX_POINTS = 2048
 MAX_MARKS = 128
@@ -126,3 +127,136 @@ def validate_annotation(value, layers, has_video, *, frame_count=0):
             require(all(type(v) is int and 0 <= v <= SCALE for v in point))
     require(issues or layer or regions)
     return value
+
+
+def annotation_entries(row):
+    """Read old single-layer reviews as one entry, without inventing stroke owners."""
+    note = row.get("annotation") or {}
+    if note.get("entries"):
+        return note["entries"]
+    reason = row.get("reason")
+    return [{
+        "issues": note.get("issues", [reason] if reason else []),
+        "layer": note.get("layer"),
+        "regions": note.get("regions", []),
+        "custom_issue": row.get("custom_issue"),
+        "onset_frame": row.get("onset_frame"),
+        "model_strokes": row.get("model_strokes", 0),
+        **({"onset_basis": row["onset_basis"]} if row.get("onset_basis") else {}),
+    }]
+
+
+def annotation_summary(entries):
+    """Use one entry for both primary cause and layer. The player shows all video ink."""
+    return {
+        "issues": entries[0]["issues"],
+        "layer": entries[0]["layer"],
+        "regions": [stroke for entry in entries for stroke in entry["regions"]],
+    }
+
+
+def _validated_entry(entry, layers, has_video, frames, frame_count, released_entry):
+    fields = {"issues", "layer", "regions", "custom_issue", "onset_frame",
+              "onset_basis", "model_strokes", "source_index"}
+    if not isinstance(entry, dict) or not {"issues", "layer"} <= entry.keys() <= fields:
+        raise ValueError("请检查分层标注的字段")
+    part = validate_annotation(
+        {"issues": entry["issues"], "layer": entry["layer"], "regions": entry.get("regions", [])},
+        layers, has_video, frame_count=frame_count,
+    )
+    count = entry.get("model_strokes", 0)
+    if type(count) is not int or not 0 <= count <= MAX_MARKS:
+        raise ValueError("三维笔迹数量无效")
+    text = entry.get("custom_issue")
+    if text is not None:
+        text = custom_issue(text)
+        if "other" not in part["issues"]:
+            raise ValueError("手动输入的问题类型应归入其他")
+    frame = entry.get("onset_frame")
+    if frame is not None:
+        layer = part["layer"]
+        if type(frame) is not int or frame < 0 or not layer:
+            raise ValueError("首次出现画面与层号不一致，请重新定位。")
+        if released_entry is not None:
+            if (layer, frame) != (released_entry.get("layer"), released_entry.get("onset_frame")):
+                raise ValueError("录像已清理，不能新增或更改原画面关联")
+            basis = released_entry.get("onset_basis")
+        elif frame < len(frames) and frames[frame]["layer"] == layer:
+            basis = frames[frame].get("basis")
+        else:
+            raise ValueError("首次出现画面与层号不一致，请重新定位。")
+        if basis in ("ipcam", "gcode"):
+            part["onset_basis"] = basis
+    return dict(part, custom_issue=text, onset_frame=frame, model_strokes=count)
+
+
+def review_annotation(data, layers, has_video, frames, prior, stroke_count, released=False):
+    """Validate a whole edit before writing a single observation, including old clients."""
+    value = data["annotation"]
+    if not isinstance(value, dict):
+        raise ValueError("请检查标注内容")
+    previous = annotation_entries(prior)
+    grouped = "entries" in value
+    if grouped:
+        raw = value["entries"]
+        if set(value) not in ({"entries"}, {"entries", "issues", "layer", "regions"}):
+            raise ValueError("请检查分层标注的字段")
+        if not isinstance(raw, list) or not 1 <= len(raw) <= MAX_ENTRIES:
+            raise ValueError(f"每盘可保存 1 至 {MAX_ENTRIES} 条标注")
+    else:
+        if len(previous) > 1:
+            raise ValueError("本盘有多条标注，请使用分层标注编辑，避免覆盖其他层")
+        if set(value) != {"issues", "layer", "regions"}:
+            raise ValueError("请检查问题类型、发生层数或画面涂绘范围")
+        raw = [dict(value, custom_issue=data.get("custom_issue"),
+                    onset_frame=data.get("onset_frame"), model_strokes=stroke_count)]
+    frame_count = len(frames)
+    if released:
+        # An inferred frame map may no longer exist. Only identical old ink and
+        # the exact old frame on the same entry can survive a released video.
+        frame_count = 1 + max((s.get("frame_index", -1) for e in previous for s in e["regions"]), default=-1)
+    entries = []
+    sources = []
+    for index, item in enumerate(raw):
+        try:
+            if not isinstance(item, dict):
+                raise ValueError("请检查分层标注的字段")
+            # source_index refers to the version-checked observation only. Never
+            # persist it. Plain edits default to the same slot, new rows to null.
+            source = item.get("source_index", index if index < len(previous) else None)
+            if source is not None and (
+                type(source) is not int or not 0 <= source < len(previous) or source in sources
+            ):
+                raise ValueError("原标注序号无效或重复，请刷新后重试")
+            sources.append(source)
+            old = previous[source] if source is not None else {}
+            entries.append(_validated_entry(item, layers, has_video, frames, frame_count,
+                                            old if released else None))
+        except ValueError as exc:
+            if not grouped:
+                raise
+            raise ValueError(f"第 {index + 1} 条标注 · {exc}") from exc
+    if sum(e["model_strokes"] for e in entries) != stroke_count:
+        raise ValueError("各条标注的笔数与三维笔迹总数不符")
+    if "model_marks" not in data and stroke_count:
+        # The web editor can insert text-only entries, but cannot reassign 3D ink.
+        def owners(indices, items):
+            return [(i, e["model_strokes"]) for i, e in zip(indices, items) if e["model_strokes"]]
+        if owners(sources, entries) != owners(range(len(previous)), previous):
+            raise ValueError("请在桌面版修改三维笔迹的归属")
+    if released and ({i: e["regions"] for i, e in zip(sources, entries) if e["regions"]}
+                     != {i: e["regions"] for i, e in enumerate(previous) if e["regions"]}):
+        raise ValueError("录像已清理，不能修改原画面笔迹")
+    note = annotation_summary(entries)
+    if len(entries) > 1:
+        # The legacy aggregate must also obey the per-plate video ink limits.
+        validate_annotation(note, layers, has_video, frame_count=frame_count)
+    primary = entries[0]
+    if grouped and (any(k in value and value[k] != v for k, v in note.items())
+                    or any(data.get(k) is not None and data[k] != primary[k]
+                           for k in ("custom_issue", "onset_frame"))):
+        raise ValueError("主标注与分层明细不一致，请刷新后重试")
+    if len(entries) > 1:
+        note["entries"] = entries
+    return {"annotation": note, **{k: primary[k] for k in ("custom_issue", "onset_frame", "onset_basis")
+                                  if primary.get(k) is not None}}

@@ -7,7 +7,7 @@ from pathlib import Path
 
 from . import ai_records_io as files
 from . import calibration, contributions as c, dashboard, desktop, manual_slice
-from .annotations import ISSUES, validate_model
+from .annotations import ISSUES, MAX_ENTRIES, MAX_MARKS, validate_model
 from .forecast import forecast
 from .store import LABELS, open_store
 
@@ -50,8 +50,15 @@ VIDEO_STROKE = array({'anyOf': [
     obj({'frame_pct': {'type': 'integer', 'enum': [12, 35, 60, 82, 95]},
          'width': integer(10, 1500), 'points': array(POINT_2D, 2048)}, 'frame_pct', 'width', 'points'),
 ]}, 64)
-ANNOTATION = obj({'issues': array(choices(*ISSUES), len(ISSUES)), 'layer': nullable(LAYER), 'regions': VIDEO_STROKE},
-                 'issues', 'layer', 'regions')
+NOTE_FIELDS = {'issues': array(choices(*ISSUES), len(ISSUES)), 'layer': nullable(LAYER), 'regions': VIDEO_STROKE}
+ENTRY = obj({**NOTE_FIELDS, 'custom_issue': nullable({'type': 'string', 'maxLength': 80}),
+             'onset_frame': nullable(integer(0, 10000000)), 'onset_basis': choices('gcode', 'ipcam'),
+             'model_strokes': integer(0, MAX_MARKS),
+             'source_index': nullable(integer(0, MAX_ENTRIES - 1))}, 'issues', 'layer')
+ENTRIES = {**array(ENTRY, MAX_ENTRIES), 'minItems': 1,
+           'description': '按标注顺序填写，首条为主标注。每条的 model_strokes 指按顺序分配的三维笔数。'}
+ANNOTATION = {'anyOf': [obj(NOTE_FIELDS, *NOTE_FIELDS), obj({'entries': ENTRIES}, 'entries'),
+                        obj({**NOTE_FIELDS, 'entries': ENTRIES}, *NOTE_FIELDS, 'entries')]}
 MODEL_MARKS = obj({'ref': MODEL_REF,
                    'strokes': array(obj({'layer': nullable(LAYER), 'diameter': {
                        'type': 'number', 'minimum': .1, 'maximum': 20}, 'points': array(POINT_3D, 8192)},
@@ -70,7 +77,7 @@ def ai_tools():
         tool('records.show', '在桌面结果标注界面选中指定盘。', obj({'id': ID}, 'id'), 'write', worker=False),
         tool('records.get', '查看指定盘的记录、结果、版本、逐层/录像可用性和标注。', obj({'id': ID}, 'id')),
         tool('records.issues', '列出套件支持的人工作品结果与问题分类。', obj({})),
-        tool('records.review', '保存或改判一盘的人工结果及标注。无录像时只提交已核对的实物结论，提交确定标签即记录为已核对。未核实用 unknown。省略 annotation 将清除原问题和标注。',
+        tool('records.review', '保存或改判一盘的人工结果。多层请提交 annotation.entries 全部条目，每条单独填 layer 和 issues。无录像时只提交已核对的实物结论，提交确定标签即记录为已核对。未核实用 unknown。省略 annotation 将清除原问题和标注。',
              obj({'id': ID, 'version': VERSION, 'label': choices(*LABELS), 'reason': choices(*ISSUES),
                   'annotation': ANNOTATION, 'custom_issue': {'type': 'string', 'maxLength': 80},
                   'onset_frame': integer(0, 10000000), 'model_marks': nullable(MODEL_MARKS),
@@ -167,6 +174,8 @@ def get_record(store, args):
     row = record(store, args)
     item = dashboard.public_row(row, c.receipt_index(store.db))
     item.pop('observation')
+    for index, entry in enumerate((item.get('annotation') or {}).get('entries', [])):
+        entry['source_index'] = index
     item.update(display_fields(store, row))
     item['has_layer_history'] = bool(store.db.execute('SELECT 1 FROM layer_events WHERE source=? AND run=? LIMIT 1',
                                                       (row['source'], row['run'])).fetchone())

@@ -749,6 +749,91 @@ class PortableTests(unittest.TestCase):
         self.assertIsNone(reopened.values["custom_issue"])
         self.assertEqual(reopened.values["annotation"]["layer"], 12)
 
+    def test_layer_drafts_save_reopen_promote_and_delete_only_one(self):
+        from PySide6.QtCore import Qt
+        from PySide6.QtTest import QTest
+        from PySide6.QtWidgets import QMessageBox
+        from a1risk.annotation_ui import Review
+        from a1risk.dashboard import api, public_row, local_rows
+
+        self.add_run()
+
+        def current():
+            return public_row(local_rows(self.store)[0])
+
+        def edit(row):
+            dlg = Review(None, row, {}, None, fail=False)
+            self.addCleanup(dlg.deleteLater)
+            dlg.show()
+            self.app.processEvents()
+            return dlg
+
+        def commit(dlg):
+            dlg.save()
+            self.assertTrue(dlg.values, dlg.hint.text())
+            row = current()
+            api(self.store, "review", dict(id=row["id"], version=row["version"],
+                                           confirmed_without_video=True, **dlg.values))
+            return current()
+
+        dlg = edit(current())
+        dlg.layer.setValue(8)
+        dlg.options["warp"].click()
+        dlg.add_entry.click()
+        self.assertEqual((dlg.issues, dlg.layer.value()), ([], 0))
+        dlg.layer.setValue(42)
+        dlg.options["shift"].click()
+        dlg.custom.setText("左后方外壁错位")
+        dlg.options["underextrusion"].click()
+        view = dlg.entry_list
+        for i in (0, 1, 0):
+            QTest.mouseClick(view.viewport(), Qt.LeftButton, pos=view.visualItemRect(view.item(i)).center())
+            self.assertEqual(dlg.layer.value(), [8, 42][i])
+            self.assertEqual(dlg.custom.text(), ["", "左后方外壁错位"][i])
+            self.assertEqual(dlg.options["warp"].isChecked(), i == 0)
+        row = commit(dlg)
+        self.assertEqual(row["label"], "visibly_complete")
+        self.assertEqual([e["issues"] for e in row["annotation"]["entries"]],
+                         [["warp"], ["shift", "other", "underextrusion"]])
+        reopened = edit(row)
+        reopened.entry_list.setCurrentRow(1)
+        self.assertEqual((reopened.layer.value(), reopened.custom.text()), (42, "左后方外壁错位"))
+        reopened.layer.setValue(43)
+        reopened.promote.click()
+        reopened.outcome.button(1).click()
+        row = commit(reopened)
+        self.assertEqual((row["reason"], row["annotation"]["layer"]), ("shift", 43))
+        self.assertEqual(row["annotation"]["entries"][1]["layer"], 8)
+        cancelled = edit(row)
+        cancelled.custom.clear()
+        cancelled.layer.setValue(2)
+        cancelled.reject()
+        self.assertEqual(row, current())
+        final = edit(row)
+        with patch.object(QMessageBox, "question", return_value=QMessageBox.Yes):
+            final.remove_entry.click()
+        self.assertEqual(final.layer.value(), 8)
+        self.assertEqual(commit(final)["annotation"], {"issues": ["warp"], "layer": 8, "regions": []})
+
+    def test_old_annotation_can_be_extended_without_overwriting_or_empty_drafts(self):
+        from a1risk.annotation_ui import Review
+
+        row = dict(layers=75, video=False, reason="warp",
+                   annotation=dict(issues=["warp", "shift"], layer=10, regions=[]))
+        dlg = Review(None, row, {}, None)
+        self.addCleanup(dlg.deleteLater)
+        dlg.add_entry.click()
+        dlg.save()
+        self.assertIsNone(dlg.values)
+        self.assertIn("第 2 条", dlg.hint.text())
+        dlg.options["warp"].click()
+        dlg.layer.setValue(31)
+        dlg.save()
+        first, second = dlg.values["annotation"]["entries"]
+        self.assertEqual((first["issues"], first["layer"]), (["warp", "shift"], 10))
+        self.assertEqual((second["issues"], second["layer"]), (["warp"], 31))
+        self.assertNotIn("entries", row["annotation"])
+
     def test_prediction_persists_during_refresh(self):
         from a1risk.portable import Window
 

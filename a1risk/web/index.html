@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>a1炸单检测套件</title>
-<link rel="stylesheet" href="/app.css?v=0.16.7"><script defer src="/app.js?v=0.16.7"></script>
+<link rel="stylesheet" href="/app.css?v=0.17.0"><script defer src="/app.js?v=0.17.0"></script>
 </head>
 <body>
 <header><div class="bar">
@@ -28,6 +28,7 @@
 <div class="labelrow"><strong>这次打印的外观怎么样？</strong><span id="current"></span></div>
 <div class="choices" role="group" aria-label="打印外观结果"><button data-label="visibly_complete">外观完成</button><button data-label="visible_failure" aria-controls="causes" aria-expanded="false">炸单</button><button data-label="unknown">无法判断</button></div>
 <div id="causes" hidden><p>选择主要原因</p><div id="reasons"></div></div>
+<div class="layer-review"><button id="editLayers" aria-haspopup="dialog">编辑分层标注</button><ul id="layerSummary" aria-label="已保存的分层标注" hidden></ul></div>
 </section>
 <div class="empty" id="none" hidden><h2>这里还没有打印记录</h2><p>录像可选，无录像时请本人核对实物并确认反馈准确。</p><button id="start" class="primary">连接 A1</button></div>
 </div>

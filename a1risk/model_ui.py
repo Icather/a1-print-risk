@@ -20,17 +20,22 @@ from PySide6.QtWidgets import (
 )
 
 from . import geometry
+from .annotations import annotation_entries, validate_model
 from .desktop_ui import button, label, layout
 from .model_view import ModelView
 
 
 class ModelTools(QWidget):
     adopt = Signal(int)
+    loaded = Signal()
 
-    def __init__(self, root, row, replay, total):
+    def __init__(self, root, row, replay, total, *, entries=None):
         super().__init__()
         self.root, self.row, self.replay, self.total = root, row, replay, total
         self.view = ModelView()
+        self.entries = entries if entries is not None else [dict(e) for e in annotation_entries(row)]
+        self.active = self.entries[0]
+        self.view.strokes = self.active.setdefault("strokes", [])
         self.view.pressed.connect(self.replay.pause)
         self.replay.missing_layer.connect(self.show_missing_layer)
         self.view.changed.connect(self.summary)
@@ -151,14 +156,34 @@ class ModelTools(QWidget):
         self.undo.setEnabled(False)
         self.clear.setEnabled(False)
 
+    def select_entry(self, entry):
+        """Only the selected entry's brush history is visible and editable."""
+        self.active = entry
+        others = [s for e in self.entries if e is not entry for s in e.get("strokes", [])]
+        self.view.other_marks = len(others)
+        self.view.other_dabs = sum(len(s["points"]) for s in others)
+        self.view.strokes = entry.setdefault("strokes", [])
+        self.view.stroke = None
+        self.view.invalidate()
+        layer = entry.get("layer")
+        if not layer and self.view.strokes:
+            layer = self.view.strokes[-1]["layer"]
+        self.show_layer(layer)
+        self.summary()
+
+    def stroke_count(self, entry):
+        if not self.view.geo:
+            return entry.get("model_strokes", 0)
+        return len(entry.get("strokes", []))
+
     def choose(self):
         self.replay.pause()
         if (
-            self.view.strokes
+            any(self.stroke_count(e) for e in self.entries)
             and QMessageBox.question(
                 self,
                 "更换模型",
-                "更换模型会清空本次编辑的三维笔迹。继续吗？",
+                "更换模型会清空本盘所有标注的三维笔迹，保留各条层号和问题类型。继续吗？",
                 QMessageBox.Yes | QMessageBox.No,
                 QMessageBox.No,
             )
@@ -225,7 +250,14 @@ class ModelTools(QWidget):
                 self.view.update()
                 return
             geo, title, marks, candidate = result
-            self.view.load(geo, marks)
+            if not self.requested and sum(e.get("model_strokes", 0) for e in self.entries) != len(marks):
+                raise ValueError("笔迹数量与标注不符，请重新打开本盘核对。")
+            self.view.load(geo, [])
+            offset = 0
+            for entry in self.entries:
+                n = 0 if self.requested else entry.get("model_strokes", 0)
+                entry["strokes"] = marks[offset:offset + n]
+                offset += n
             self.rotate.setChecked(True)
             self.view.set_painting(False)
             self.title, self.candidate = title, candidate
@@ -240,12 +272,9 @@ class ModelTools(QWidget):
                 ctrl.setValue(geo.layers or 1)
                 ctrl.blockSignals(False)
             self.enable()
+            self.select_entry(self.active)
             if self.link.isEnabled() and self.link.isChecked() and self.last_video:
                 self.show_layer(self.last_video)
-            elif geo.layers and marks:
-                self.show_layer(marks[-1]["layer"])
-            elif geo.layers and (self.row.get("annotation") or {}).get("layer"):
-                self.show_layer(self.row["annotation"]["layer"])
             if geo.layers and self.total and geo.layers != self.total:
                 self.note.setText(
                     "刀路总层数与录像不一致，已关闭联动。请核对文件和盘号。"
@@ -258,6 +287,7 @@ class ModelTools(QWidget):
                     + ("" if geo.layers else " · STL 无切片层号")
                 )
             self.summary()
+            self.loaded.emit()
         except Exception as exc:  # noqa: BLE001 - contain parser and graphics driver failures in this panel
             message = (
                 str(exc)[:100]
@@ -289,7 +319,7 @@ class ModelTools(QWidget):
                 else ""
             )
             self.info.setText(f"{self.title} · {n}/{geo.layers} 层 · {level}{extra}")
-            self.count.setText(f"本层 {here} 笔 · 共 {len(marks)} 笔")
+            self.count.setText(f"本层 {here} 笔 · 本条 {len(marks)} 笔")
             self.clear.setEnabled(bool(here))
             self.undo.setEnabled(
                 bool(here) if self.view.only else any(s["layer"] <= n for s in marks)
@@ -349,15 +379,16 @@ class ModelTools(QWidget):
             raise ValueError("请等待所选模型加载完成后再保存。")
         if not self.view.geo:
             return
-        if self.candidate and self.view.strokes and not self.confirm.isChecked():
+        strokes = [s for entry in self.entries for s in entry.get("strokes", [])]
+        if self.candidate and strokes and not self.confirm.isChecked():
             raise ValueError(
                 "这条刀路只按层数和时间筛选。请先核对模型，勾选确认或选择正确文件。"
             )
-        if self.view.strokes:
-            values["model_marks"] = {
+        if strokes:
+            values["model_marks"] = validate_model({
                 "ref": self.view.geo.ref,
-                "strokes": self.view.strokes,
-            }
+                "strokes": strokes,
+            })
         elif self.edited or self.row.get("model_strokes"):
             values["model_marks"] = None
 

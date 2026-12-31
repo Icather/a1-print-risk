@@ -311,8 +311,10 @@ class Replay(QWidget):
         self.seek(max(0, min(index, decoder.count - 1)))
 
     def jump(self):
+        self.jump_to_layer(self.target.value())
+
+    def jump_to_layer(self, layer):
         self.pause()
-        layer = self.target.value()
         if layer not in self.first:
             self.cancel_request()
             self.missing(layer)

@@ -51,7 +51,7 @@ header { background: var(--panel); border-bottom: 1px solid var(--line); }
 }
 
 .spacer { flex: 1; }
-button, input { font: inherit; color: inherit; }
+button, input, select { font: inherit; color: inherit; }
 button {
   background: var(--elevated);
   border: 1px solid var(--line);
@@ -184,6 +184,26 @@ nav button.on, nav button.on:hover {
 .choices [data-label=unknown].on:not(:disabled) { background: #282e3a; color: var(--blue); }
 #causes { margin-top: 15px; border-top: 1px solid var(--line); padding-top: 12px; }
 #reasons { flex-wrap: wrap; margin-top: 8px; }
+.layer-review { margin-top: 12px; }
+#editLayers:not(:disabled) { color: var(--accent); border-color: #505d73; }
+#layerSummary {
+  display: grid;
+  gap: 6px;
+  margin: 9px 0 0;
+  padding: 0;
+  list-style: none;
+}
+#layerSummary li {
+  display: grid;
+  grid-template-columns: minmax(90px, max-content) minmax(0, 1fr);
+  gap: 2px 12px;
+  padding: 7px 10px;
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  background: var(--background);
+  overflow-wrap: anywhere;
+}
+#layerSummary small { grid-column: 2; color: var(--muted); }
 footer { margin: 15px 0 28px; font-size: 12px; }
 
 dialog {
@@ -211,6 +231,42 @@ input:not([type=checkbox]) {
   background: var(--background);
 }
 input[type=checkbox] { accent-color: var(--accent); margin-right: 8px; vertical-align: middle; }
+
+dialog:has(.layer-editor) { width: min(720px, calc(100% - 24px)); }
+.layer-result { display: flex; align-items: center; gap: 12px; }
+.layer-result select {
+  min-height: 36px;
+  padding: 4px 10px;
+  border: 1px solid #535767;
+  border-radius: 5px;
+  background: var(--background);
+}
+.layer-editor { display: grid; grid-template-columns: minmax(155px, 1fr) minmax(0, 2fr); gap: 14px; }
+.layer-navigation { min-width: 0; }
+.layer-list {
+  display: grid;
+  gap: 6px;
+  max-height: 310px;
+  overflow: auto;
+  padding: 3px;
+  margin: -3px -3px 8px;
+}
+.layer-entry { display: grid; gap: 3px; min-width: 0; text-align: left; }
+.layer-entry.on { border-color: var(--indicator); background: var(--selected); }
+.layer-entry-summary { color: var(--muted); font-size: 12px; font-weight: 400; overflow-wrap: anywhere; }
+.layer-panel { min-width: 0; padding: 10px 12px; border: 1px solid var(--line); border-radius: 5px; }
+.layer-panel > label:last-child { margin-bottom: 0; }
+.layer-tools { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
+.layer-tools button { min-height: 32px; padding: 4px 8px; }
+.layer-tools button:not(:disabled) { color: var(--danger); }
+.layer-details, .layer-no-video { color: var(--warning); }
+.layer-no-video { margin-top: 12px; }
+.layer-issue-set { min-width: 0; margin: 12px 0 8px; padding: 0; border: 0; }
+.layer-issue-set legend { padding: 0; }
+.layer-issue-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 4px 8px; margin-top: 5px; }
+.layer-issue-grid label { display: flex; min-height: 28px; align-items: center; margin: 0; }
+.layer-issue-grid input { flex: none; margin-left: 0; }
+.layer-issue-order { overflow-wrap: anywhere; }
 
 #warning, #toast { border: 1px solid var(--line); border-radius: 5px; padding: 9px 12px; }
 #warning { margin-bottom: 14px; background: #2a2420; border-color: #5f5145; color: var(--warning); }
@@ -244,6 +300,8 @@ input[type=checkbox] { accent-color: var(--accent); margin-right: 8px; vertical-
   .heading, .labelrow { flex-wrap: wrap; }
   .labelrow { gap: 4px; }
   #current { text-align: left; }
+  .layer-editor { grid-template-columns: 1fr; }
+  .layer-list { max-height: 145px; }
 }
 
 /* Motion follows an input or a visible state change. */

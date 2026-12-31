@@ -5,6 +5,8 @@ history.replaceState(null, "", "/");
 const labels = {visibly_complete:"外观完成",visible_failure:"炸单",unknown:"无法判断"};
 const reasons = {spaghetti:"炒面",nozzle_blob:"裹头",detached:"脱板",warp:"翘边",support:"支撑倒塌",overhang:"悬空底面质量差",bridge:"桥接下垂",first_layer:"首层异常",shift:"错层",delamination:"层间开裂",stringing:"拉丝",extrusion:"挤出异常",underextrusion:"欠挤出",clog:"堵头",surface:"表面粗糙",other:"其他或不确定"};
 const stateNames = {completed:"机器已完成",failed:"设备报错",aborted:"已终止",cancelled:"已取消",printing:"打印中",interrupted:"终态缺失"};
+const finishedStates = new Set(["completed","failed","aborted","cancelled"]);
+const annotationLimit = 128;
 let info, selected, filter = "all", timer, loaded;
 const motionPreference = matchMedia("(prefers-reduced-motion: reduce)");
 const transitions = new WeakMap();
@@ -73,8 +75,8 @@ function modal(title) {
   }
   return $("body");
 }
-function field(title,value="",type="text") {
-  const label=tag($("body"),"label",title);
+function field(title,value="",type="text",parent=$("body")) {
+  const label=tag(parent,"label",title);
   const input=document.createElement("input");
   input.type=type; input.autocomplete="off";
   if (type==="checkbox") {input.checked=!!value;label.prepend(input);}
@@ -143,6 +145,42 @@ function setCauses(visible) {
   document.querySelector("[data-label=visible_failure]").setAttribute("aria-expanded", String(visible));
   if (visible) reveal(area, 4, .74, 175);
 }
+function annotationEntries(row) {
+  if (row.annotation?.entries?.length) return row.annotation.entries;
+  if (!row.annotation && !row.model_strokes) return [];
+  return [{
+    issues:row.annotation?.issues ?? (row.reason ? [row.reason] : []),
+    layer:row.annotation?.layer ?? null,
+    regions:row.annotation?.regions ?? [],
+    custom_issue:row.custom_issue ?? null,
+    onset_frame:row.onset_frame ?? null,
+    model_strokes:row.model_strokes ?? 0
+  }];
+}
+function issueNames(entry) {
+  return entry.issues.map(key=>key==="other" && entry.custom_issue ? entry.custom_issue : reasons[key] ?? key);
+}
+function hasStrokes(entry) { return entry.model_strokes > 0 || entry.regions.length > 0; }
+function annotationDetails(entry) {
+  const details=[];
+  if (entry.model_strokes) details.push("三维笔迹 " + entry.model_strokes + " 笔");
+  if (entry.regions.length) details.push("画面笔迹 " + entry.regions.length + " 笔");
+  if (entry.onset_frame != null) details.push("已定位首次出现画面");
+  return details.join(" · ");
+}
+function showAnnotationSummary(entries) {
+  const list=$("layerSummary");
+  list.replaceChildren();
+  list.hidden=!entries.length;
+  for (const [i,entry] of entries.entries()) {
+    const li=tag(list,"li","");
+    const layer=entry.layer == null ? "层号未填" : "第 " + entry.layer + " 层";
+    tag(li,"strong",i===0 && entries.length>1 ? layer + " · 主标注" : layer);
+    tag(li,"span",issueNames(entry).join("、") || "问题类型未填");
+    const details=annotationDetails(entry);
+    if (details) tag(li,"small",details);
+  }
+}
 function render(interaction="refresh") {
   const jobs=rows();
   selected=jobs.find(r=>r.id===selected?.id) || jobs[0];
@@ -158,13 +196,11 @@ function render(interaction="refresh") {
   $("sub").textContent=time(r.day)+" · 盘号 "+(r.plate??"待确认")+" · "+(stateNames[r.state]||r.state)+(r.print_progress?"  "+r.print_progress:"");
   $("exclude").textContent=r.excluded?"恢复纳入":"排除此单";
   $("exclude").classList.toggle("destructive", !r.excluded);
-  $("current").textContent=r.label?(r.origin==="human"?"人工 · ":"视觉 · ")+labels[r.label]+(r.reason?" · "+reasons[r.reason]:""):r.status;
-  if(r.annotation){
-    const a=r.annotation;
-    $("current").textContent=[r.label==="visible_failure"?"炸单":"成品有瑕疵",...a.issues.map(k=>k==="other"&&r.custom_issue?r.custom_issue:reasons[k]),
-      a.layer?"第 "+a.layer+" 层":"",a.regions.length?"有区域标注，桌面版可查看":""
-    ].filter(Boolean).join(" · ");
-  }
+  const entries=annotationEntries(r);
+  const result=entries.length && r.label==="visibly_complete" ? "成品有瑕疵" : labels[r.label];
+  $("current").textContent=r.label?(r.origin==="human"?"人工 · ":"视觉 · ")+result+(r.reason && !entries.length?" · "+reasons[r.reason]:""):r.status;
+  $("editLayers").disabled=!finishedStates.has(r.state) || !!r.capture?.finalizing;
+  showAnnotationSummary(entries);
   setCauses(false);
   document.querySelectorAll("[data-label]").forEach(b=>{
     const isSelected = r.label === b.dataset.label;
@@ -226,12 +262,157 @@ async function refresh(){
   render();
 }
 async function review(label,reason=null){
-  if(selected.annotation&&!confirm("改判会替换已有的层数和涂绘标注。保留标注请使用桌面版编辑，确认改判？"))return;
   const item=selected;
+  if(annotationEntries(item).length && !confirm("直接改判会清除已有的分层标注和笔迹。确认改判？可选「取消」，再进入「编辑分层标注」保留原标注。"))return;
   const unrecorded=!item.video && label!=="unknown";
   if(unrecorded && !confirm("此单没有录像。请核对本盘实物和结果，确认反馈准确后再保存。不确定请选「无法判断」。")) return;
   await api("review",{id:item.id,version:item.version,label,reason,confirmed_without_video:unrecorded});
   await refresh(); message("已保存复核结果");
+}
+function layerEditor(manual=false) {
+  const item=selected;
+  const entries=annotationEntries(item).map((entry,source_index)=>({
+    ...entry, source_index, issues:[...entry.issues], layerInput:String(entry.layer ?? "")
+  }));
+  const blank=()=>({issues:[],layer:null,layerInput:"",regions:[],custom_issue:null,onset_frame:null,model_strokes:0});
+  if (!entries.length) {
+    entries.push(blank());
+    if (item.reason) entries[0].issues.push(item.reason);
+  }
+  if (manual) entries[0].issues=["other", ...entries[0].issues.filter(key=>key!=="other")];
+  const maxLayer=Math.min(item.layers || 50000, 50000);
+  const body=modal("编辑分层标注");
+  const resultLabel=tag(body,"label","整盘结果","layer-result");
+  const result=tag(resultLabel,"select","");
+  for (const [key,name] of [["visible_failure","炸单"],["visibly_complete","成品有瑕疵"]]) {
+    tag(result,"option",name).value=key;
+  }
+  result.value=(!manual && item.label==="visibly_complete") ? item.label : "visible_failure";
+  const editor=tag(body,"div","","layer-editor");
+  const sidebar=tag(editor,"div","","layer-navigation");
+  const list=tag(sidebar,"div","","layer-list");
+  list.setAttribute("role","group");
+  list.setAttribute("aria-label","标注条目");
+  const panel=tag(editor,"div","","layer-panel");
+  let active=0;
+  const add=button(sidebar,"添加一条标注",()=>{
+    entries.push(blank());
+    activate(entries.length-1).layer.focus();
+  });
+
+  function itemTitle(index) { return index===0 ? "主标注" : "标注 " + (index+1); }
+  function activate(index) {
+    active=index;
+    list.replaceChildren();
+    const buttons=entries.map((entry,i)=>{
+      const tab=button(list,"",()=>activate(i).tab.focus(),"layer-entry");
+      tab.classList.toggle("on",i===active);
+      tab.setAttribute("aria-pressed",String(i===active));
+      tag(tab,"strong",itemTitle(i));
+      const summary=tag(tab,"span","", "layer-entry-summary");
+      const update=()=>{
+        const layer=entry.layerInput.trim();
+        const issues=issueNames(entry);
+        summary.textContent=[layer ? "第 " + layer + " 层" : "层号未填", ...issues].join(" · ");
+      };
+      update();
+      return {tab,update};
+    });
+    add.disabled=entries.length>=annotationLimit;
+    add.textContent=add.disabled ? "已达 128 条上限" : "添加一条标注";
+    panel.replaceChildren();
+    const entry=entries[active];
+    const toolbar=tag(panel,"div","","layer-tools");
+    tag(toolbar,"strong",itemTitle(active));
+    const remove=button(toolbar,"删除此条",()=>{
+      if (hasStrokes(entry) || entries.length===1) return;
+      entries.splice(active,1);
+      activate(Math.min(active,entries.length-1)).tab.focus();
+    });
+    remove.disabled=hasStrokes(entry) || entries.length===1;
+    const layer=field("发生层号（可留空）",entry.layerInput,"text",panel);
+    layer.inputMode="numeric";
+    layer.placeholder=item.layers ? "1–" + maxLayer : "例如 120";
+    const details=tag(panel,"p","","layer-details");
+    const updateDetails=()=>{
+      const onset_frame=Number(entry.layerInput.trim())===entry.layer ? entry.onset_frame : null;
+      const parts=[annotationDetails({...entry,onset_frame})];
+      if (hasStrokes(entry)) parts.push("修改笔迹或删除此条请使用桌面版");
+      details.textContent=parts.filter(Boolean).join(" · ");
+      details.hidden=!details.textContent;
+    };
+    updateDetails();
+    layer.oninput=()=>{entry.layerInput=layer.value; buttons[active].update(); updateDetails();};
+    const choices=tag(panel,"fieldset","","layer-issue-set");
+    tag(choices,"legend","问题类型（可多选，首项为主因）");
+    const grid=tag(choices,"div","","layer-issue-grid");
+    const selectedIssues=tag(panel,"p","","layer-issue-order");
+    const custom=field("手动输入问题类型（最多 80 字）",entry.custom_issue ?? "","text",panel);
+    custom.maxLength=80;
+    custom.placeholder="例如：接缝鼓包";
+    const updateIssues=()=>{
+      const names=issueNames(entry);
+      selectedIssues.textContent=names.length ? "已选 · " + names.join(" → ") : "尚未选择问题";
+      custom.parentElement.hidden=!entry.issues.includes("other");
+      buttons[active].update();
+    };
+    for (const [key,name] of Object.entries(reasons)) {
+      const checkbox=field(key==="other" ? "其他或不确定／手动输入" : name,entry.issues.includes(key),"checkbox",grid);
+      checkbox.onchange=()=>{
+        if (checkbox.checked) entry.issues.push(key);
+        else entry.issues=entry.issues.filter(issue=>issue!==key);
+        updateIssues();
+      };
+    }
+    custom.oninput=()=>{entry.custom_issue=custom.value.trim() || null; updateIssues();};
+    updateIssues();
+    return {layer,custom,tab:buttons[active].tab};
+  }
+
+  const initial=activate(0);
+  if (manual) queueMicrotask(()=>initial.custom.focus({preventScroll:true}));
+  if (!item.video) tag(body,"p","此单没有录像，保存前请亲自核对本盘实物。","layer-no-video");
+  const save=action("保存分层标注",async()=>{
+    const payload=entries.map((entry,i)=>{
+      const text=entry.layerInput.trim();
+      const layer=text ? Number(text) : null;
+      if (text && (!/^\d+$/.test(text) || !Number.isInteger(layer) || layer<1 || layer>maxLayer)) {
+        activate(i).layer.focus();
+        throw Error(itemTitle(i) + "的层号须填写 1–" + maxLayer + " 的整数，或留空");
+      }
+      if (!entry.issues.length && layer==null && !entry.regions.length) {
+        activate(i).layer.focus();
+        throw Error("请填写" + itemTitle(i) + "的层号或选择问题类型，也可删除空条目");
+      }
+      return {
+        issues:entry.issues,
+        source_index:entry.source_index ?? null,
+        layer,
+        regions:entry.regions,
+        custom_issue:entry.issues.includes("other") ? entry.custom_issue : null,
+        onset_frame:layer===entry.layer ? entry.onset_frame : null,
+        model_strokes:entry.model_strokes
+      };
+    });
+    if (manual && !payload[0].custom_issue) {
+      const view=activate(0);
+      if (!view.custom.parentElement.hidden) view.custom.focus();
+      else view.tab.focus();
+      throw Error("请在主标注的「其他或不确定／手动输入」里填写问题类型");
+    }
+    if (!item.video && !confirm("此单没有录像。请核对本盘实物和结果，确认反馈准确后再保存。")) return;
+    const controls=[$("close"),save,...body.querySelectorAll("input,button,select")].filter(control=>!control.disabled);
+    controls.forEach(control=>{control.disabled=true;});
+    try {
+      await api("review",{id:item.id,version:item.version,label:result.value,confirmed_without_video:!item.video,
+        annotation:{entries:payload}});
+      $("dialog").close();
+      await refresh();
+      message("已保存分层标注");
+    } finally {
+      controls.forEach(control=>{control.disabled=false;});
+    }
+  });
 }
 function pair(){
   const b=modal("连接局域网 A1");
@@ -271,6 +452,7 @@ function settings(){
 }
 $("modal").onsubmit=e=>e.preventDefault();
 $("close").onclick=()=>$("dialog").close();
+$("dialog").oncancel=event=>{if ($("close").disabled) event.preventDefault();};
 $("dialog").onclose=()=>{$("body").replaceChildren();$("actions").replaceChildren();};
 for(const id of ["pair","start"])click($(id),pair);
 click($("record"),async()=>{
@@ -298,25 +480,8 @@ for(const b of document.querySelectorAll("[data-label]"))click(b,async()=>{
   await review(b.dataset.label);
 });
 for(const [key,name] of Object.entries(reasons))button($("reasons"),name,()=>review("visible_failure",key));
-button($("reasons"),"手动输入",()=>{
-  const item=selected;
-  const body=modal("手动输入问题类型");
-  const input=field("问题类型（最多 80 字）",item.custom_issue||"");
-  input.maxLength=80;
-  input.placeholder="例如：接缝鼓包";
-  tag(body,"p","保存为炸单主因，保留其余标注。手动输入的原文仅存本机。");
-  action("保存标注",async()=>{
-    const text=input.value.trim();
-    if(!text){input.focus();throw Error("请填写问题类型");}
-    if(!item.video&&!confirm("此单没有录像。请核对本盘实物和结果，确认反馈准确后再保存。"))return;
-    const note=item.annotation||{issues:[],layer:null,regions:[]};
-    await api("review",{id:item.id,version:item.version,label:"visible_failure",custom_issue:text,
-      annotation:{...note,issues:["other",...note.issues.filter(k=>k!=="other")]},
-      onset_frame:item.onset_frame,confirmed_without_video:!item.video});
-    $("dialog").close();await refresh();message("已保存标注，手动输入的原文仅存本机");
-  });
-  input.focus();
-});
+button($("reasons"),"手动输入",()=>layerEditor(true));
+click($("editLayers"),()=>layerEditor());
 $("thumbs").addEventListener("keydown", event=>{
   const keys = ["ArrowLeft", "ArrowRight", "Home", "End"];
   if (!keys.includes(event.key)) return;

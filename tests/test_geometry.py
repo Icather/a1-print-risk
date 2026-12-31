@@ -148,6 +148,73 @@ class GeometryTests(unittest.TestCase):
         self.assertEqual(resolve(self.root, row, None, None, None)[2], marks["strokes"])
 
     @unittest.skipUnless(HAS_UI, "OpenGL desktop")
+    def test_grouped_model_ink_reopens_and_erase_only_affects_the_selected_entry(self):
+        os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+        from PySide6.QtTest import QTest
+        from PySide6.QtWidgets import QApplication, QWidget
+        from a1risk.annotation_ui import Review
+        from a1risk.dashboard import api, local_rows, public_row
+        from a1risk.model_view import context
+
+        app = QApplication.instance() or QApplication([])
+        try:
+            context()
+        except Exception as exc:
+            self.skipTest("OpenGL context unavailable: " + type(exc).__name__)
+        path = self.root / "ink.gcode"
+        path.write_bytes(CODE)
+        ref = self.load(path).ref
+        parent = QWidget()
+        parent.root = self.root
+        self.addCleanup(parent.deleteLater)
+
+        def row():
+            return public_row(local_rows(self.db)[0])
+
+        def submit(**values):
+            before = row()
+            api(self.db, "review", dict(id=before["id"], version=before["version"],
+                                         confirmed_without_video=True, **values))
+
+        def edit():
+            dlg = Review(parent, row(), {}, None)
+            self.addCleanup(dlg.deleteLater)
+            for _ in range(300):
+                if not dlg.model.check.isActive():
+                    break
+                QTest.qWait(10)
+            self.assertIsNotNone(dlg.model.view.geo, dlg.model.note.text())
+            return dlg
+
+        strokes = [dict(layer=n, diameter=1, points=[[i, 0, n * .2]]) for i, n in enumerate([1, 3, 3])]
+        entries = [dict(issues=[key], layer=stroke["layer"], model_strokes=1)
+                   for key, stroke in zip(("warp", "shift", "support"), strokes)]
+        entries[1]["layer"] = None
+        submit(label="visible_failure", annotation={"entries": entries},
+               model_marks={"ref": ref, "strokes": strokes})
+        dlg = edit()
+        self.assertEqual(dlg.model.view.strokes, strokes[:1])
+        dlg.entry_list.setCurrentRow(1)
+        self.assertEqual(dlg.model.layer.value(), 3)
+        self.assertEqual(dlg.layer.value(), 0)  # Viewing ink must not guess the onset.
+        self.assertEqual(dlg.model.view.strokes, strokes[1:2])
+        dlg.model.clear.click()
+        self.assertEqual(dlg.model.view.strokes, [])
+        dlg.entry_list.setCurrentRow(2)
+        self.assertEqual(dlg.model.view.strokes, strokes[2:])
+        dlg.promote.click()
+        dlg.save()
+        self.assertEqual(dlg.values["model_marks"]["strokes"], [strokes[2], strokes[0]])
+        submit(**dlg.values)
+        self.assertEqual(row()["model_strokes"], 2)
+        check = edit()
+        for index, expected in enumerate((strokes[2:], strokes[:1], [])):
+            check.entry_list.setCurrentRow(index)
+            self.assertEqual(check.model.view.strokes, expected)
+        check.reject()
+        app.processEvents()
+
+    @unittest.skipUnless(HAS_UI, "OpenGL desktop")
     def test_orbit_switch_and_paint_after_rotation(self):
         os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
         import numpy as np

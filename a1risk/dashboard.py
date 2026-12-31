@@ -15,7 +15,7 @@ from pathlib import Path
 
 from . import desktop, privacy, recording, recorder_recovery
 from . import calibration
-from .annotations import FRAME_PCT, custom_issue, validate_annotation, validate_model
+from .annotations import FRAME_PCT, review_annotation, validate_model
 from .contributions import (
     FINISHED,
     REASONS,
@@ -238,10 +238,8 @@ def api(store, action, data, *, desktop_preview=False):
                 ):
                     raise ValueError("判定结果或原因无效")
                 evidence = {"reason": reason}
-                if data.get("custom_issue") is not None:
-                    if data.get("annotation") is None:
-                        raise ValueError("手动输入的问题类型需要随标注保存")
-                    evidence["custom_issue"] = custom_issue(data["custom_issue"])
+                if data.get("custom_issue") is not None and data.get("annotation") is None:
+                    raise ValueError("手动输入的问题类型需要随标注保存")
                 if (not row["video"] or row["released"]) and label != "unknown":
                     if data.get("confirmed_without_video") is not True:
                         raise ValueError("此单没有录像，请亲自核对并确认反馈准确")
@@ -250,33 +248,22 @@ def api(store, action, data, *, desktop_preview=False):
                     if label == "unknown":
                         raise ValueError("无法判断时请先清除标注")
                     from .timelapse import playback_map
-                    if row["released"]:
-                        prior = public_row(row)["annotation"] or {}
-                        if data["annotation"].get("regions") != prior.get("regions", []):
-                            raise ValueError("录像已清理，不能修改原画面笔迹")
-                    frames = playback_map(store, row)[0] if row["video"] else []
-                    note = validate_annotation(
-                        data["annotation"], public_row(row)["layers"], bool(row["video"]),
-                        frame_count=len(frames)
-                    )
-                    onset = data.get("onset_frame")
-                    if onset is not None:
-                        if (type(onset) is not int or not 0 <= onset < len(frames)
-                                or not note["layer"] or frames[onset]["layer"] != note["layer"]):
-                            raise ValueError("首次出现画面与层号不一致，请重新定位。")
-                        evidence["onset_frame"] = onset
-                        if frames[onset].get("basis") in ("gcode", "ipcam"):
-                            evidence["onset_basis"] = frames[onset]["basis"]
-                    if "custom_issue" in evidence and "other" not in note["issues"]:
-                        raise ValueError("手动输入的问题类型应归入其他")
-                    evidence["annotation"] = note
+                    prior = public_row(row)
+                    if row["released"] and prior.get("onset_frame") is not None:
+                        prior["onset_basis"] = json.loads(row["evidence"]).get("onset_basis")
+                    frames = playback_map(store, row)[0] if prior["video"] else []
                     if data.get("model_marks") is not None:
                         marks = validate_model(data["model_marks"])
                         if not store.object_path(marks["ref"]["blob"]).is_file():
                             raise ValueError("标注所用模型已丢失，请重新选择")
                         evidence["model_marks"] = marks
-                    elif "model_marks" not in data and public_row(row)["model_strokes"]:
+                    elif "model_marks" not in data and prior["model_strokes"]:
                         evidence["model_marks"] = json.loads(row["evidence"])["model_marks"]
+                    evidence.update(review_annotation(
+                        data, prior["layers"], bool(row["video"]), frames, prior,
+                        len(evidence.get("model_marks", {}).get("strokes", [])), row["released"],
+                    ))
+                    note = evidence["annotation"]
                     evidence["reason"] = (
                         (note["issues"] or ["other"])[0] if label == "visible_failure" else None
                     )
@@ -320,6 +307,7 @@ class Dashboard(BaseHTTPRequestHandler):
             "/app.js?v=0.16.3": ("app.js", "text/javascript"),
             "/app.js?v=0.16.4": ("app.js", "text/javascript"),
             "/app.js?v=0.16.7": ("app.js", "text/javascript"),
+            "/app.js?v=0.17.0": ("app.js", "text/javascript"),
             "/app.css": ("app.css", "text/css"),
             "/app.css?v=0.13.0": ("app.css", "text/css"),
             "/app.css?v=0.14.0": ("app.css", "text/css"),
@@ -331,6 +319,7 @@ class Dashboard(BaseHTTPRequestHandler):
             "/app.css?v=0.16.3": ("app.css", "text/css"),
             "/app.css?v=0.16.4": ("app.css", "text/css"),
             "/app.css?v=0.16.7": ("app.css", "text/css"),
+            "/app.css?v=0.17.0": ("app.css", "text/css"),
         }
         if self.path not in assets or self.headers.get("Host") != self.server.hostport:
             return self.send_error(404)

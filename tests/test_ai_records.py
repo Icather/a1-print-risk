@@ -94,6 +94,27 @@ class RecordToolsTests(unittest.TestCase):
             self.call('records.review', id=self.key, version=self.current()['version'], label='visible_failure',
                       annotation={'issues': ['warp'], 'layer': 1, 'regions': []}, model_marks=marks)
 
+    def test_layered_annotation_schema_and_readback(self):
+        from a1risk.ai_protocol import validate
+
+        schema = next(t['inputSchema'] for t in ai_records.ai_tools() if t['name'] == 'records.review')
+        values = dict(id=self.key, version=self.current()['version'], label='visible_failure',
+                      annotation={'entries': [{'layer': 8, 'issues': ['warp']},
+                                             {'layer': 42, 'issues': ['other'], 'custom_issue': '边沿错位'}]})
+        validate(values, schema)
+        self.call('records.review', **values)
+        current = self.current()
+        self.assertEqual(current['annotation']['entries'][1]['custom_issue'], '边沿错位')
+        self.assertEqual(current['annotation']['entries'][0]['layer'], 8)
+        self.assertNotIn('annotation', self.call('records.list')['items'][0])
+        values.update(version=current['version'], annotation=current['annotation'])
+        validate(values, schema)
+        self.call('records.review', **values)
+        self.assertEqual(self.current()['annotation'], current['annotation'])
+        values['annotation']['entries'][1]['layer'] = False
+        with self.assertRaises(ValueError):
+            validate(values, schema)
+
     def test_video_access_and_cleanup_candidates(self):
         import av
         from PIL import Image

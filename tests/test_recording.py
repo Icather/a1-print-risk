@@ -629,6 +629,64 @@ class Captures(unittest.TestCase):
         self.assertFalse(deck.images)
 
     @unittest.skipUnless(importlib.util.find_spec("PySide6"), "desktop dependencies")
+    def test_switch_review_entries_seeks_each_exact_frame_and_edits_independently(self):
+        os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+        from PySide6.QtWidgets import QApplication
+        from a1risk.annotation_ui import Review
+        from a1risk.dashboard import api, local_rows, public_row
+        from a1risk.replay_ui import clip_for_row
+
+        app = QApplication.instance() or QApplication([])
+        self.collect()
+        row = public_row(next(iter(local_rows(self.store))))
+        clip = clip_for_row(self.store, row)["clip"]
+        dlg = Review(None, row, {}, None, clip=clip)
+        self.addCleanup(dlg.deleteLater)
+        self.wait_frame(dlg.replay)
+        dlg.take.click()
+        dlg.options["warp"].click()
+        dlg.replay.seek(2)
+        self.wait_frame(dlg.replay)
+        dlg.add_entry.click()
+        dlg.take.click()
+        dlg.options["shift"].click()
+        dlg.save()
+        request = dict(id=row["id"], version=row["version"], **dlg.values)
+        entries = request["annotation"]["entries"]
+        self.assertEqual([(e["layer"], e["onset_frame"]) for e in entries], [(37, 0), (38, 2)])
+        entries[1]["onset_frame"] = 0
+        with self.assertRaisesRegex(ValueError, "第 2 条"):
+            api(self.store, "review", request)
+        entries[1]["onset_frame"] = 2
+        api(self.store, "review", request)
+        saved = public_row(next(iter(local_rows(self.store))))
+        dlg = Review(None, saved, {}, None, clip=clip, index=3)
+        self.addCleanup(dlg.deleteLater)
+        self.wait_frame(dlg.replay)
+        self.assertEqual(dlg.replay.index, 0)
+        dlg.entry_list.setCurrentRow(1)
+        self.wait_frame(dlg.replay)
+        self.assertEqual((dlg.replay.index, dlg.onset, dlg.layer.value()), (2, 2, 38))
+        dlg.layer.setValue(40)
+        self.assertIsNone(dlg.onset)
+        dlg.entry_list.setCurrentRow(0)
+        self.wait_frame(dlg.replay)
+        self.assertEqual((dlg.replay.index, dlg.onset), (0, 0))
+        dlg.replay.target.setMaximum(38)
+        dlg.entry_list.setCurrentRow(1)
+        self.wait_frame(dlg.replay)
+        self.assertEqual(dlg.replay.index, 3)  # An entry's layer must not be clamped to layer 38.
+        dlg.layer.setValue(48)
+        dlg.entry_list.setCurrentRow(0)
+        self.wait_frame(dlg.replay)
+        dlg.entry_list.setCurrentRow(1)
+        self.assertIn("第 48 层没有留存", dlg.replay.hint.text())
+        self.assertFalse(dlg.take.isEnabled())
+        dlg.save()
+        self.assertEqual([e["onset_frame"] for e in dlg.values["annotation"]["entries"]], [0, None])
+        app.processEvents()
+
+    @unittest.skipUnless(importlib.util.find_spec("PySide6"), "desktop dependencies")
     def test_seek_readonly_video_reopen_and_reject_false_anchor(self):
         os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
         from PySide6.QtCore import Qt

@@ -144,6 +144,93 @@ class SuiteTests(unittest.TestCase):
         self.db.observe("local", 1, "human", "legacy", "visibly_complete")
         self.assertEqual(next(reviewed_rows(self.db))["target"], 0)
 
+    def test_layer_entries_round_trip_without_multiplying_training_samples(self):
+        entries = [
+            {"issues": ["shift", "support"], "layer": 42, "regions": []},
+            {"issues": ["warp", "other"], "layer": 8, "regions": self.note["regions"],
+             "custom_issue": " 左侧局部鼓起 "},
+            {"issues": ["warp"], "layer": 42},
+            {"issues": ["warp"], "layer": None},
+        ]
+        row = self.review(annotation={"entries": entries})
+        note = row["annotation"]
+        self.assertEqual((row["reason"], note["layer"], note["issues"]), ("shift", 42, ["shift", "support"]))
+        self.assertIsNone(row["custom_issue"])
+        self.assertEqual(note["regions"], self.note["regions"])
+        self.assertEqual([e["layer"] for e in note["entries"]], [42, 8, 42, None])
+        self.assertEqual(note["entries"][1]["custom_issue"], "左侧局部鼓起")
+        self.assertEqual(note["entries"][2]["regions"], [])
+        self.assertEqual(self.review(annotation=note)["annotation"], note)
+        samples = list(reviewed_rows(self.db))
+        self.assertEqual(len(samples), 1)
+        self.assertEqual(samples[0]["reason"], "shift")
+        self.assertNotIn("左侧局部鼓起", json.dumps(samples, ensure_ascii=False))
+        with self.assertRaisesRegex(ValueError, "多条"):
+            self.review(annotation=self.note)
+        single = self.review("visibly_complete", {"entries": entries[1:2]})
+        self.assertNotIn("entries", single["annotation"])
+        self.assertEqual((single["annotation"]["layer"], single["custom_issue"]), (8, "左侧局部鼓起"))
+        self.assertIsNone(single["reason"])
+
+    def test_bad_secondary_entry_never_partially_replaces_a_review(self):
+        initial = self.review()
+        first = {"issues": ["warp"], "layer": 8}
+        second = {"issues": ["shift"], "layer": 42}
+        for bad in ({"layer": 121}, {"layer": True}, {"issues": ["invalid"]}, {"issues": ["shift"] * 2},
+                    {"onset_frame": 1}, {"custom_issue": "未归入其他"}, {"model_strokes": 1},
+                    {"model_strokes": False}, {"regions": [{"unknown": True}]}, {"extra": 1}):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                self.review(annotation={"entries": [first, {**second, **bad}]})
+        for invalid in ([], [first] * 129, "invalid", [None], [first, {"issues": [], "layer": None}]):
+            with self.assertRaises(ValueError):
+                self.review(annotation={"entries": invalid})
+        with self.assertRaises(ValueError):
+            self.review(annotation={**self.note, "entries": [first, second]})
+        self.assertEqual(public_row(local_rows(self.db)[0])["version"], initial["version"])
+
+    def test_released_review_keeps_original_frame_and_strokes_only(self):
+        from a1risk.annotations import review_annotation
+
+        prior = dict(annotation=self.note, onset_frame=5, onset_basis="gcode")
+        first = {**self.note, "onset_frame": 5}
+        second = {"issues": ["warp"], "layer": 8}
+
+        def submit(entry):
+            return review_annotation({"annotation": {"entries": [entry, second]}},
+                                     120, True, [], prior, 0, released=True)
+
+        saved = submit(first)
+        self.assertEqual(saved["annotation"]["entries"][0]["onset_basis"], "gcode")
+        self.assertEqual(saved["onset_frame"], 5)
+        for change in ({"regions": []}, {"layer": 87}, {"onset_frame": 6}):
+            with self.assertRaises(ValueError):
+                submit({**first, **change})
+
+    def test_ink_and_released_frames_cannot_silently_move_between_entries(self):
+        from a1risk.annotations import review_annotation
+
+        a = dict(layer=8, issues=["warp"], onset_frame=3, regions=self.note["regions"], model_strokes=1)
+        b = dict(layer=8, issues=["shift"], onset_frame=4, regions=[], model_strokes=0)
+        old = {"annotation": {"entries": [a, b]}}
+
+        def submit(items):
+            return review_annotation({"annotation": {"entries": items}}, 120, True, [], old, 1, released=True)
+
+        for items in ([dict(a, model_strokes=0), dict(b, model_strokes=1)],
+                      [dict(a, onset_frame=4), dict(b, onset_frame=3)],
+                      [dict(a, regions=[]), dict(b, regions=a["regions"])],
+                      [dict(a, source_index=0), dict(b, source_index=0)]):
+            with self.assertRaises(ValueError):
+                submit(items)
+        moved = submit([dict(b, source_index=1), dict(a, source_index=0)])
+        entries = moved["annotation"]["entries"]
+        self.assertEqual([e["onset_frame"] for e in entries], [4, 3])
+        self.assertEqual(entries[1]["model_strokes"], 1)
+        self.assertNotIn("source_index", entries[1])
+        single = review_annotation({"annotation": {"entries": [dict(a, source_index=1)]}},
+                                   120, True, [], {"annotation": {"entries": [b, a]}}, 1, released=True)
+        self.assertEqual(single["annotation"]["issues"], ["warp"])
+
     def test_layer_only_quality_and_stale_recording(self):
         note = {"issues": ["overhang"], "layer": 7, "regions": []}
         self.review("visibly_complete", note)

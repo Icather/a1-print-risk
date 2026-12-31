@@ -47,8 +47,8 @@ class LocalDashboardTests(unittest.TestCase):
         self.assertIsNone(summary["error"])
 
     def test_local_page_serves_the_versioned_script(self):
-        script_path = "/app.js?v=0.16.7"
-        style_path = "/app.css?v=0.16.7"
+        script_path = "/app.js?v=0.17.0"
+        style_path = "/app.css?v=0.17.0"
         with self.opener.open(self.origin + "/", timeout=5) as response:
             page = response.read().decode()
         self.assertIn(f'src="{script_path}"', page)

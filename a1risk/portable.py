@@ -1115,14 +1115,27 @@ class Window(QMainWindow):
             if note:
                 issues = note["issues"]
                 verdict = "炸单" if r["label"] == "visible_failure" else "成品有瑕疵"
-                if issues:
+                entries = note.get("entries")
+                if entries:
+                    verdict += f"  ·  {len(entries)} 条标注"
+                    for entry in entries[:2]:
+                        layer = f"第 {entry['layer']} 层" if entry["layer"] else "层号待定"
+                        names = [entry.get("custom_issue") if k == "other" and entry.get("custom_issue")
+                                 else ISSUES[k] for k in entry["issues"]]
+                        name = names[0] if names else "已标注"
+                        verdict += f"  ·  {layer} {name[:12]}" + ("…" if len(name) > 12 else "")
+                        if len(names) > 1:
+                            verdict += f" 等 {len(names)} 项"
+                    if len(entries) > 2:
+                        verdict += " …"
+                elif issues:
                     verdict += (
                         "  ·  "
                         + (r.get("custom_issue") if issues[0] == "other" and r.get("custom_issue")
                            else ISSUES[issues[0]])
                         + (f" 等 {len(issues)} 项" if len(issues) > 1 else "")
                     )
-                if note["layer"]:
+                if not entries and note["layer"]:
                     verdict += f"  ·  第 {note['layer']} 层"
                 if note["regions"]:
                     verdict += f"  ·  旧视频标记 {len({stroke_key(s) for s in note['regions']})} 帧"

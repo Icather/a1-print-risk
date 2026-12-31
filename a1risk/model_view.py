@@ -219,6 +219,7 @@ class ModelView(QWidget):
         self.image = self.pick = self.cursor_pos = None
         self.last = self.stroke = self.drag = None
         self.strokes = []
+        self.other_marks = self.other_dabs = 0
         self.layer, self.only = 1, False
         self.diameter = 2.0
         self.message = "选择本盘 STL 或切片文件"
@@ -420,7 +421,7 @@ class ModelView(QWidget):
             self.notice.emit("已达笔迹点数上限，请先撤销或清空")
             return
         if not self.stroke or layer != self.stroke["layer"]:
-            if len(self.strokes) >= MAX_MARKS:
+            if len(self.strokes) + self.other_marks >= MAX_MARKS:
                 self.notice.emit("已达笔数上限，请先撤销或清空")
                 return
             self.stroke = {"layer": layer, "diameter": self.diameter, "points": []}
@@ -447,7 +448,7 @@ class ModelView(QWidget):
         self.last = e.position()
         self.stroke = None
         if self.drag == "paint":
-            self.dot_count = sum(len(s["points"]) for s in self.strokes)
+            self.dot_count = self.other_dabs + sum(len(s["points"]) for s in self.strokes)
             self.dab(self.last)
         else:
             self.setCursor(Qt.ClosedHandCursor if self.drag == "rotate" else Qt.SizeAllCursor)
