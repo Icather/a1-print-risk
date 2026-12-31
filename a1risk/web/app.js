@@ -194,6 +194,7 @@ function render(interaction="refresh") {
   const r=selected;
   $("title").textContent=printName(r);
   $("sub").textContent=time(r.day)+" · 盘号 "+(r.plate??"待确认")+" · "+(stateNames[r.state]||r.state)+(r.print_progress?"  "+r.print_progress:"");
+  $("noVideoNote").hidden=!!r.video || !finishedStates.has(r.state);
   $("exclude").textContent=r.excluded?"恢复纳入":"排除此单";
   $("exclude").classList.toggle("destructive", !r.excluded);
   const entries=annotationEntries(r);
@@ -265,7 +266,6 @@ async function review(label,reason=null){
   const item=selected;
   if(annotationEntries(item).length && !confirm("直接改判会清除已有的分层标注和笔迹。确认改判？可选「取消」，再进入「编辑分层标注」保留原标注。"))return;
   const unrecorded=!item.video && label!=="unknown";
-  if(unrecorded && !confirm("此单没有录像。请核对本盘实物和结果，确认反馈准确后再保存。不确定请选「无法判断」。")) return;
   await api("review",{id:item.id,version:item.version,label,reason,confirmed_without_video:unrecorded});
   await refresh(); message("已保存复核结果");
 }
@@ -400,7 +400,6 @@ function layerEditor(manual=false) {
       else view.tab.focus();
       throw Error("请在主标注的「其他或不确定／手动输入」里填写问题类型");
     }
-    if (!item.video && !confirm("此单没有录像。请核对本盘实物和结果，确认反馈准确后再保存。")) return;
     const controls=[$("close"),save,...body.querySelectorAll("input,button,select")].filter(control=>!control.disabled);
     controls.forEach(control=>{control.disabled=true;});
     try {
@@ -420,9 +419,8 @@ function pair(){
   if(rec.running){
     tag(b,"p","采集器正在运行 · "+rec.host);
     tag(b,"p",({printing:"正在打印 · "+rec.progress_text,ready:"等待下一单",collecting:"等待录像写入",pairing:"正在连接设备"})[rec.stage]||rec.stage);
-    tag(b,"p","录像可选。没有录像时需本人确认反馈准确。关闭页面后，采集进程仍会运行。");
+    tag(b,"p","停止本机采集不会中断打印。只关闭页面时，采集进程继续运行。");
     action("停止设备采集",async()=>{
-      if(!confirm("确定暂停本机记录？打印机将继续打印。"))return;
       await api("stop");$("dialog").close();message("已通知采集器停止");setTimeout(()=>refresh().catch(e=>message(e.message)),2500);
     },"");
     return;

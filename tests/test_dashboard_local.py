@@ -47,8 +47,8 @@ class LocalDashboardTests(unittest.TestCase):
         self.assertIsNone(summary["error"])
 
     def test_local_page_serves_the_versioned_script(self):
-        script_path = "/app.js?v=0.17.0"
-        style_path = "/app.css?v=0.17.0"
+        script_path = "/app.js?v=0.17.1"
+        style_path = "/app.css?v=0.17.1"
         with self.opener.open(self.origin + "/", timeout=5) as response:
             page = response.read().decode()
         self.assertIn(f'src="{script_path}"', page)
@@ -61,6 +61,20 @@ class LocalDashboardTests(unittest.TestCase):
             script = response.read().decode()
         self.assertIn('api("vision-settings"', script)
         self.assertNotIn(".a1data", script)
+
+    def test_manual_cli_review_uses_one_explicit_conclusion_and_keeps_unknown_unverified(self):
+        from a1risk import __main__ as cli
+
+        with open_store(self.root) as store:
+            store.record_run("printer", {"id": 1, "status": "completed"})
+        for label, extra in (("visibly_complete", []), ("unknown", ["--confirm-accuracy"])):
+            args = cli.parser().parse_args(["--data", str(self.root), "review", "--source", "printer",
+                                            "--run", "1", label, *extra])
+            with patch.object(cli, "emit"):
+                self.assertEqual(cli.execute(args), 0)
+            with open_store(self.root) as store:
+                row = store.db.execute("SELECT evidence FROM observations WHERE label=?", (label,)).fetchone()
+                self.assertEqual(json.loads(row["evidence"])["confirmed_without_video"], label != "unknown")
 
     def test_local_review_exclusion_and_vision_settings(self):
         with open_store(self.root) as store:

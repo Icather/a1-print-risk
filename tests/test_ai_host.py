@@ -17,7 +17,7 @@ if importlib.util.find_spec("PySide6") is None:
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 from PySide6.QtCore import QThreadPool
 from PySide6.QtWidgets import QApplication, QDialog, QWidget
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from a1risk.ai_host import Binding, Host, config, tool
 from a1risk.ai_protocol import route, validate
@@ -46,6 +46,8 @@ class Api(unittest.TestCase):
         self.assertTrue(self.h.server.isListening())
 
     def tearDown(self):
+        if self.h.dialog is not None:
+            self.h.dialog.close()
         self.h.stop()
         QThreadPool.globalInstance().waitForDone()
         self.w.deleteLater()
@@ -161,6 +163,87 @@ class Api(unittest.TestCase):
             self.h.jobs[key] = (time.monotonic()-610, self.h.jobs[key][1])
             self.h.expire()
             self.assertEqual(self.h.dispatch(status)["error"], "unknown_request")
+
+    def wait_result(self, request):
+        key = request["request_id"]
+        self.wait(lambda: self.h.jobs[key][1]["status"] != "running")
+        return self.h.dispatch({"name": "app.request_status", "arguments": {"request_id": key}})
+
+    def test_modal_editor_is_not_a_background_approval_gate(self):
+        from PySide6.QtWidgets import QLineEdit
+        from a1risk import ai_devices
+
+        editor = QDialog(self.w)
+        field = QLineEdit("未保存的项目名", editor)
+        editor.setModal(True)
+        editor.show()
+        self.addCleanup(editor.reject)
+        self.app.processEvents()
+        self.assertIs(QApplication.activeModalWidget(), editor)
+        self.w.recorders = Mock(pending={}, editing=set())
+        self.w.cameras = SimpleNamespace(windows={})
+        self.w.refresh = Mock()
+        self.w.recorders.request.side_effect = lambda path, **_: self.w.recorders.pending.update({path: object()})
+        with (patch.object(ai_devices.desktop, "discover", return_value={"running": False, "cloud": True}),
+              patch("a1risk.portable.confirm", side_effect=AssertionError("background prompt"))):
+            start = self.wait_result(self.h.dispatch({"name": "collector.start"}))
+            self.assertTrue(start["result"]["submitted"])
+            self.w.recorders.request.assert_called_once_with(self.w.root, resume=False)
+            self.w.recorders.pending.clear()
+            stop = self.wait_result(self.h.dispatch({"name": "collector.stop"}))
+            self.assertTrue(stop["result"]["stop_requested"])
+            self.assertTrue(ai_devices.fleet_recorders.stopped(self.w.root))
+            self.assertEqual(self.h.dispatch({"name": "bambu.open_account"}), {"error": "dialog_busy"})
+            editor.device_settings_path = self.w.root
+            busy = self.wait_result(self.h.dispatch({"name": "collector.start"}))
+            self.assertEqual(busy["status"], "failed")
+            self.w.recorders.request.assert_called_once()
+            self.assertIs(QApplication.activeModalWidget(), editor)
+            self.assertEqual(field.text(), "未保存的项目名")
+
+    def test_queued_account_removal_does_not_follow_a_device_switch(self):
+        from a1risk import ai_devices
+
+        root = self.w.root
+        with patch.object(ai_devices, "remove_local_session") as remove:
+            request = self.h.dispatch({"name": "bambu.remove_local_session"})
+            self.w.root = root / "other"
+            result = self.wait_result(request)
+            self.assertEqual(result["result"], {"error": "device_changed"})
+            remove.assert_not_called()
+        self.w.root = root
+
+    def test_studio_sync_pins_target_releases_lock_and_never_waits_for_a_dialog(self):
+        from a1risk import ai_devices
+
+        self.w.recorders = Mock(pending={}, editing=set())
+        self.w.refresh = Mock()
+        root = self.w.root
+        rec = {"running": False, "cloud": False, "paired_lan": True, "host": "192.168.71.1"}
+        with (patch.object(ai_devices, "edit_pairing") as form,
+              patch.object(ai_devices.desktop, "discover", return_value=rec),
+              patch.object(ai_devices.desktop, "update_pairing",
+                           side_effect=[ValueError("配对未通过。"), {"host": "192.168.71.2"}]) as sync):
+            for expected in ("failed", "completed"):
+                self.w.root = root
+                req = self.h.dispatch({"name": "devices.sync_studio_pairing"})
+                self.assertEqual(req["status"], "running")
+                self.assertIn(root, self.w.recorders.editing)
+                duplicate = self.h.dispatch({"name": "devices.sync_studio_pairing"})
+                self.assertEqual(self.h.jobs[duplicate["request_id"]][1]["status"], "failed")
+                self.w.root = root / "other"
+                receipt = self.wait_result(req)
+                self.assertFalse(self.w.recorders.editing)
+                self.assertEqual(receipt["status"], expected)
+                if expected == "failed":
+                    self.assertEqual(receipt["result"]["message"], "配对未通过。")
+                else:
+                    self.assertEqual(receipt["result"]["address"], "192.168.71.2")
+            self.w.root = root
+            self.assertEqual(sync.call_count, 2)
+            self.assertTrue(all(call.args[0] == root for call in sync.call_args_list))
+            self.w.recorders.reset.assert_called_once_with(root)
+            form.assert_not_called()
 
     def test_direct_worker_receipt_over_local_transport(self):
         calls = []

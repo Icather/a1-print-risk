@@ -8,7 +8,7 @@ from copy import deepcopy
 from PySide6.QtWidgets import QApplication
 
 from . import bambu_cloud, desktop, fleet_recorders, layer_stats, privacy, recorder_recovery, studio_pairing, updates
-from .bambu_ui import Account
+from .bambu_ui import Account, remove_local_session
 from .idle_camera import unavailable
 from .pairing_ui import edit_pairing
 
@@ -133,28 +133,46 @@ def _available(window):
 
 
 def _recorder_available(window, path):
-    _available(window)
+    modal = QApplication.activeModalWidget()
+    if window.exiting or (window.busy and path == window.root) or getattr(modal, "device_settings_path", None) == path:
+        raise ValueError("设备正在处理其他操作，请稍后重试。")
     if path in window.recorders.pending or path in window.recorders.editing:
         raise ValueError("设备正在启动或修改配对，请稍后重试。")
 
 
-def _pairing(window, args, *, sync=False):
-    path = _device_path(window.root, args)
-    _recorder_available(window, path)
+def _pairing_info(path):
     rec = desktop.discover(path)
     if rec["running"]:
         raise ValueError("请先停止这台设备的本机采集。")
     if rec["cloud"] or desktop.profile_host(path).startswith("云端A1-"):
         raise ValueError("此档案使用拓竹账号接入。")
-    if sync and not rec["paired_lan"]:
-        raise ValueError("请先在套件确认此设备的局域网身份。")
-    host = edit_pairing(window, window.recorders, path, _device_name(path), rec["host"], sync=sync)
+    return rec
+
+
+def _pairing(window, args):
+    path = _device_path(window.root, args)
+    _recorder_available(window, path)
+    rec = _pairing_info(path)
+    host = edit_pairing(window, window.recorders, path, _device_name(path), rec["host"])
     window.refresh()
     return {"device_id": _device_id(path), "updated": host is not None, "address": host}
 
 
+def reserve_sync(window, args):
+    """Reserve only the selected device on the GUI thread before starting Studio I/O."""
+    path = _device_path(window.root, args)
+    _recorder_available(window, path)
+    window.recorders.editing.add(path)
+    return path
+
+
 def _sync(window, args):
-    return _pairing(window, args, sync=True)
+    path = _device_path(window.root, args)
+    rec = _pairing_info(path)
+    if not rec["paired_lan"]:
+        raise ValueError("请先在套件确认此设备的局域网身份。")
+    updated = desktop.update_pairing(path, rec["host"], previous_host=rec["host"], studio=True)
+    return {"device_id": _device_id(path), "updated": True, "address": updated["host"]}
 
 
 def _find_address(window, args):
@@ -189,8 +207,6 @@ def _collector_status(window, args):
 
 
 def _start(window, args):
-    from .portable import confirm
-
     path = _device_path(window.root, args)
     _recorder_available(window, path)
     rec = desktop.discover(path)
@@ -199,17 +215,6 @@ def _start(window, args):
     if not rec["cloud"] and not (rec["paired_lan"] and rec["ca"]):
         raise ValueError("请先完成局域网配对并核对证书，或在套件内关联拓竹账号。")
     paused = fleet_recorders.stopped(path)
-    if paused or rec["cloud"]:
-        detail = ("仅订阅拓竹云端的状态，不获取切片或录像。" if rec["cloud"] else
-                  "沿用此设备的切片监听和录像设置。")
-        if not confirm(window, f"确认开启「{_device_name(path)}」的本机记录？{detail}"):
-            return {"device_id": _device_id(path), "submitted": False, "cancelled": True}
-        _recorder_available(window, path)
-        current = desktop.discover(path)
-        if current["running"] or paused != fleet_recorders.stopped(path) or any(
-            current[field] != rec[field] for field in ("host", "cloud", "paired_lan", "ca", "video_enabled", "watch")
-        ):
-            raise ValueError("设备状态或配对已变化，请刷新后重试。")
     window.recorders.request(path, resume=paused)
     return {"device_id": _device_id(path), "submitted": path in window.recorders.pending}
 
@@ -407,17 +412,12 @@ def _account_open(window, _args):
 def _account_remove(window, _args):
     path = window.root
     _recorder_available(window, path)
-    session = path / bambu_cloud.SESSION
-    if not session.is_file():
-        return {"device_id": _device_id(path), "removed": False}
-    if desktop.discover(path)["running"]:
-        raise ValueError("请先停止本机记录并等待采集进程退出。")
-    dialog = Account(window)
-    try:
-        dialog.remove()
-    finally:
-        dialog.deleteLater()
-    return {"device_id": _device_id(path), "removed": not session.is_file()}
+    removed = remove_local_session(path)
+    if removed:
+        window.recorders.reset(path)
+        window.recorders.changed.emit()
+        window.refresh()
+    return {"device_id": _device_id(path), "removed": removed}
 
 
 def _tool(handler, description, mode="read", *, device=False, properties=None, required=(), worker=False):
@@ -455,8 +455,8 @@ _TOOLS = {
     "devices.open": _tool(_open, "在现有结果标注页切换打印机。用 devices.list 的 current 核实切换结果。", "write", device=True),
     "devices.edit_pairing": _tool(_pairing, "打开所选设备的 IP 和配对设置。访问码由用户在本机窗口填写。",
                                   "confirm", device=True),
-    "devices.sync_studio_pairing": _tool(_sync, "从本机 Studio 同步所选 A1 的配对。完成身份及状态核对后保存。",
-                                         "confirm", device=True),
+    "devices.sync_studio_pairing": _tool(_sync, "从本机 Studio 同步所选 A1 的配对。后台核对身份和状态，成功后保存，失败返回原因。",
+                                         "confirm", device=True, worker=True),
     "devices.find_address": _tool(_find_address, "监听已配对 A1 的局域网广播，返回候选新地址。",
                                   device=True, worker=True),
     "devices.set_auto_studio_sync": _tool(_auto_sync, "设置所选设备下次启动采集前是否自动同步本机 Studio 配对。",

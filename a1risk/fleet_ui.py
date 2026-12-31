@@ -212,7 +212,10 @@ def manage(window):
         running = running_by_path.get(path, False)
         start_btn.setEnabled(bool(path) and not running and not starting)
         start_btn.setText("正在启动…" if starting else "启动采集器")
-        start_btn.setToolTip("此设备正在采集" if running else "使用所选设备原有的配对和记录设置")
+        cloud = path and (path / bambu_cloud.SESSION).is_file()
+        start_btn.setToolTip("此设备正在采集" if running else
+                             "只订阅所选设备的云端状态，不获取切片或录像。" if cloud else
+                             "使用所选设备原有的配对和记录设置。")
         auto.setEnabled(bool(path))
         auto.setChecked(bool(path) and fleet_recorders.configured(path))
         if path:
@@ -369,16 +372,7 @@ def manage(window):
         path = selected_path()
         if not path or running_by_path[path] or path in rec.pending:
             return
-        paused = fleet_recorders.stopped(path)
-        cloud = (path / bambu_cloud.SESSION).is_file()
-        if paused or cloud:
-            name = listing.item(listing.currentRow(), 0).text()
-            detail = ("仅订阅云端状态，不获取切片或录像。" if cloud else
-                      "沿用之前的切片监听和录像设置。")
-            if QMessageBox.question(dlg, "启动采集器", f"确认恢复「{name}」的记录？{detail}",
-                                    QMessageBox.Yes | QMessageBox.No, QMessageBox.No) != QMessageBox.Yes:
-                return
-        rec.request(path, resume=paused)
+        rec.request(path, resume=fleet_recorders.stopped(path))
 
     def change_auto(checked):
         path = selected_path()

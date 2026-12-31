@@ -39,9 +39,9 @@ def configure(path, enabled):
 def start_saved(path, *, automatic=False, resume=False):
     def guard():
         if stopped(path):
-            raise ValueError("记录已手动关闭，请确认后再启动。")
+            raise ValueError("记录已手动关闭，可点「启动采集器」恢复。")
         if automatic and (not configured(path) or (path / FLAG).read_text("utf8") != identity(path)):
-            raise ValueError("自动重试已取消或配对已改变，请重新确认。")
+            raise ValueError("自动重试已取消或配对已改变，请检查重试设置。")
 
     if not resume or automatic:
         guard()
@@ -108,7 +108,7 @@ class Recorders(QObject):
             return "正在启动…"
         msg = self.messages.get(path, "")
         if stopped(path):
-            return msg or "已手动关闭，需确认后启动"
+            return msg or "已手动关闭，点「启动采集器」恢复"
         if configured(path) and path in self.due:
             seconds = max(0, int(self.due[path] - time.monotonic()))
             return f"{msg}  ·  {seconds} 秒后重试" if seconds else "等待重试"

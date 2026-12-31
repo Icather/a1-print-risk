@@ -49,8 +49,8 @@ def parser():
     for sub in (review, show):
         sub.add_argument("--source", required=True)
         sub.add_argument("--run", required=True, type=int)
-    review.add_argument("label", choices=LABELS)
-    review.add_argument("--confirm-accuracy", action="store_true", help="我已亲自核对无录像实物结果，确认反馈准确")
+    review.add_argument("label", choices=LABELS, help="填入本盘已核对的人工结果。无录像时请先检查实物，无法核实填 unknown")
+    review.add_argument("--confirm-accuracy", action="store_true", help="兼容旧脚本。明确的人工结果已包含本次核对")
     export = commands.add_parser("export", help="导出可用于打印前训练的 JSONL")
     export.add_argument("--include-vision", action="store_true", help="含视觉候选，人工判断优先")
     return app
@@ -134,8 +134,12 @@ def execute(args):
             emit({**dict(row), "video_file": str(store.object_path(row["video"]).resolve()) if row["video"] and not store.released(args.source, args.run) else None,
                   "observations": [{**dict(o), "evidence": json.loads(o["evidence"])} for o in obs]})
         elif args.command == "review":
+            # The manual review command takes a human conclusion, just like records.review.
+            row = store.db.execute("SELECT video FROM runs WHERE source=? AND run=?",
+                                   (args.source, args.run)).fetchone()
+            missing = row is not None and (not row["video"] or store.released(args.source, args.run))
             store.observe(args.source, args.run, "human", "manual-v1", args.label,
-                          evidence={"confirmed_without_video": args.confirm_accuracy})
+                          evidence={"confirmed_without_video": missing and args.label != "unknown"})
             emit({"run": args.run, "review": args.label})
         elif args.command == "export":
             emit(export_dataset(store, args.include_vision))

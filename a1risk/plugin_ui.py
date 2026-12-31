@@ -214,6 +214,7 @@ class _Fetch(QRunnable):
     def __init__(self, release):
         super().__init__()
         self.release = release
+        self.cancelled = False
         self.events = _FetchEvents()
 
     def run(self):
@@ -230,7 +231,7 @@ class Manager(QWidget):
     def __init__(self, ext):
         super().__init__()
         self.ext = ext
-        self.pending, self.ready, self.offers = {}, {}, {}
+        self.pending, self.offers = {}, {}
         self.setObjectName("pluginManager")
         self.setStyleSheet("""
             QWidget#pluginManager {background:transparent;}
@@ -333,7 +334,7 @@ class Manager(QWidget):
         layout.addLayout(self.grid)
         browsing = self.mode == "catalog"
         self.hint.setText(
-            "优先安装随附插件。在线插件点击安装后才下载，核对内容后仍需确认。"
+            "点击后核对来源和摘要，匹配即安装。插件以当前用户权限运行。核验期间可取消。"
             if browsing
             else "启用后，入口会出现在左侧导航。可直接拖入 .a1plugin 文件安装或更新。"
         )
@@ -432,18 +433,19 @@ class Manager(QWidget):
         key = release.key
         status = release.status(self.ext.entries.get(key))
         if key in self.pending:
-            status = "下载中…"
-        elif key in self.ready:
-            status = "确认安装"
+            status = "已取消" if self.pending[key].cancelled else "取消安装"
         control = _btn(bottom, status, lambda: self.fetch(release), "open")
         control.setToolTip(f"来源   {release.source}\nSHA-256   {release.digest}")
         control.setAccessibleName(status + meta["name"])
-        control.setEnabled(status not in ("已安装", "下载中…", "已装更高版本"))
+        control.setEnabled(status not in ("已安装", "已取消", "已装更高版本"))
         self.offers[key] = (frame, control)
 
     def fetch(self, release):
         key = release.key
         if key in self.pending:
+            self.pending[key].cancelled = True
+            self.feedback_text("已取消安装，核验结束后不会更改插件。")
+            self.rebuild()
             return
         state = release.status(self.ext.entries.get(key))
         if state == "启用":
@@ -451,10 +453,8 @@ class Manager(QWidget):
             return
         if state in ("已安装", "已装更高版本"):
             return
-        if key in self.ready:
-            self.confirm_download(release)
-            return
         task = _Fetch(release)
+        task.before = self.ext.entries.get(key)
         task.events.finished.connect(self.fetched, Qt.QueuedConnection)
         self.pending[key] = task
         self.feedback_text(("正在核对随附插件「" if release.bundled else "正在从 GitHub 下载并核对「") + release.manifest["name"] + "」…")
@@ -466,29 +466,43 @@ class Manager(QWidget):
         task = self.pending.pop(key, None)
         if not task or self.ext._closing:
             return
-        if package is None:
-            self.feedback_text("下载或校验未通过。可从项目发布页下载插件包，核对后从本机安装。")
+        release = task.release
+        if task.cancelled:
+            self.feedback_text("已取消安装。")
+        elif (package is None or package.key != key or package.digest != release.digest
+              or package.manifest != release.manifest):
+            self.feedback_text("下载或校验未通过，插件未更改。")
         else:
-            self.ready[key] = package
-            self.feedback_text("「" + package.manifest["name"] + "」已核对，等待确认安装。")
+            self.install_verified(task, package)
         self.rebuild()
-        if (
-            package
-            and self.mode == "catalog"
-            and self.isVisible()
-            and self.isActiveWindow()
-            and not QApplication.activeModalWidget()
-            and key in self.offers
-            and self.offers[key][1].isEnabled()
-        ):
-            self.confirm_download(task.release)
 
-    def confirm_download(self, release):
-        package = self.ready.pop(release.key, None)
-        if package is not None:
-            self.feedback_text("")
-            self.ext.install(self, [package], expected=release.key)
-            self.rebuild()
+    def install_verified(self, task, package):
+        from . import ai_plugins
+
+        # The card click names one pinned release and one prior installation.
+        # A later manual change takes precedence, even if the file watcher has not run.
+        key = package.key
+        try:
+            current = self.ext.registry.read(key) if key in self.ext.registry.keys() else None
+            state = (current[0].manifest, current[1], current[0].digest) if current else None
+        except (ValueError, FileNotFoundError):
+            state = ({"name": key, "description": "文件缺失或校验不一致，已阻止运行。"}, None, "")
+        except OSError:
+            self.feedback_text("无法读取本机插件状态，未进行安装。")
+            return
+        if task.before != state or self.ext.entries.get(key) != state:
+            self.feedback_text("核验期间插件状态已改变，保留最新状态。")
+            self.ext.reload(preserve_open=True)
+            return
+        release = task.release
+        prepared = ai_plugins.Prepared(package, release.digest, "bundled" if release.bundled else "catalog")
+        result = ai_plugins.finish(self.ext.window, "plugins.install_catalog", {"plugin_id": key}, prepared)
+        if result.get("error") == "plugin_busy":
+            self.feedback_text("此插件的工作页或任务仍在使用，请在结束后重试。")
+        elif result.get("error"):
+            self.feedback_text("安装未完成，请检查本机插件目录和套件状态。")
+        else:
+            self.feedback_text("已安装「" + package.manifest["name"] + "」，可从左侧导航打开。")
 
     def position_cards(self):
         if not self.cards and not self.offers:
@@ -573,7 +587,7 @@ class Manager(QWidget):
         if key in self.ext.opened:
             menu.addAction("关闭工作页", lambda: self.ext.close_page(key))
         menu.addSeparator()
-        menu.addAction("卸载…", lambda: self.ext.remove(key))
+        menu.addAction("卸载插件（保留本地数据）", lambda: self.ext.remove(key))
         more.setMenu(menu)
         self.cards[key] = (card, switch, launch, more)
 
@@ -919,9 +933,13 @@ class Extensions:
         return self.close_page(key, quiet=True, background=True)
 
     def background_change_block(self, key):
-        if self._changing or self._closing or QApplication.activeModalWidget():
+        if self._changing or self._closing:
             return "desktop_busy"
-        if self.manager and (key in self.manager.pending or key in self.manager.ready):
+        view = self.opened.get(key)
+        modal = QApplication.activeModalWidget()
+        if view is not None and modal is not None and (modal is view or view.isAncestorOf(modal)):
+            return "workspace_open"
+        if self.manager and key in self.manager.pending:
             return "catalog_request_pending"
         if key in ("a1_print_queue", "a1_print_orders"):
             lock = self._farm_dir() / "管理会话.lock"
@@ -998,9 +1016,6 @@ class Extensions:
                 self.manager.rebuild()
 
     def remove(self, key):
-        meta = self.entries[key][0]
-        if not question(self.window, "卸载插件", f"卸载「{meta['name']}」并移除入口？本地数据将保留。"):
-            return
         if not self.close_page(key):
             return
         try:

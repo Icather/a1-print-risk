@@ -463,9 +463,12 @@ class PortableTests(unittest.TestCase):
         rec.update(paused=True)
         window.refresh()
         self.wait_idle(window)
-        with patch.object(window, "pair") as pair:
+        with patch.object(window, "pair") as pair, patch.object(desktop, "start") as resume:
             window.resume_btn.click()
-            pair.assert_called_once()
+            self.wait_idle(window)
+            pair.assert_not_called()
+            resume.assert_called_once_with(self.root, code="", host=rec["host"], certificate="cert",
+                                           watch=False, video=False)
         rec.update(paused=False, running=True)
         window.refresh()
         self.wait_idle(window)
@@ -639,11 +642,9 @@ class PortableTests(unittest.TestCase):
         self.wait_idle(window)
         self.assertEqual(window.pages.currentIndex(), 1)
         self.assertEqual(window.jobs.count(), 1)
-        with patch("a1risk.portable.confirm", return_value=False):
+        with patch("a1risk.portable.confirm", return_value=False) as prompt:
             window.choices["visibly_complete"].click()
-        self.assertFalse(window.eligible(window.row))
-        with patch("a1risk.portable.confirm", return_value=True):
-            window.choices["visibly_complete"].click()
+            prompt.assert_not_called()
         self.wait_idle(window)
         self.assertTrue(window.eligible(window.row))
 
@@ -658,8 +659,9 @@ class PortableTests(unittest.TestCase):
             dlg.reject()
 
         QTimer.singleShot(50, pick_failure)
-        with patch("a1risk.portable.confirm", return_value=True):
+        with patch("a1risk.portable.confirm", return_value=False) as prompt:
             window.choices["visible_failure"].click()
+            prompt.assert_not_called()
         self.wait_idle(window)
         self.assertEqual(window.row["reason"], "warp")
         self.assertEqual(window.row["annotation"]["layer"], 23)

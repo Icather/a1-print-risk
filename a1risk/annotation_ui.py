@@ -267,7 +267,8 @@ class Review(QDialog):
         )
         self.default_hint = self.hint.text()
         button(footer, "取消", self.reject)
-        button(footer, "保存标注", self.save, "primary")
+        save_title = "保存标注" if row.get("video") else "已核对实物，保存标注"
+        button(footer, save_title, self.save, "primary")
         self.select(active if active in frames else next(iter(frames), None))
         if clip:
             try:

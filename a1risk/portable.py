@@ -512,8 +512,13 @@ class Window(QMainWindow):
             self.tray.setToolTip(f"{NAME} · {local} · {self.record_btn.text()}")
             short = name if len(name) <= 15 else name[:14] + "…"
             self.connect_btn.setText(
-                short.replace("&", "&&") if running or rec.get("cloud") else "连接打印机"
+                short.replace("&", "&&") if running else "开启云端记录" if rec.get("cloud") else "连接打印机"
             )
+            self.start.setText("开启云端记录" if rec.get("cloud") and not running else "连接 A1")
+            hint = ("只订阅这台设备的云端状态，不获取历史、切片或录像。" if rec.get("cloud") else
+                    "使用这台设备保存的配对、切片监听和录像设置。")
+            self.resume_btn.setToolTip(hint)
+            self.record_btn.setToolTip("关闭本机记录，不影响打印。" if running else "点击开启记录。" + hint)
             self.connect_btn.setToolTip(" · ".join(filter(None, (self.alias, rec.get("host")))))
 
     def update_stream_button(self):
@@ -712,7 +717,7 @@ class Window(QMainWindow):
         self.tray_record.setEnabled(False)
         menu.addAction("打开数据目录", self.open_root)
         menu.addSeparator()
-        menu.addAction("退出套件", self.exit_app)
+        menu.addAction("退出套件（采集继续，自动重试暂停）", self.exit_app)
         self.tray.setContextMenu(menu)
         self.tray.activated.connect(self.activate_tray)
         if QSystemTrayIcon.isSystemTrayAvailable():
@@ -759,14 +764,6 @@ class Window(QMainWindow):
     def exit_app(self):
         if self.busy or QApplication.activeModalWidget():
             self.restore()
-            return
-        if (
-            ((self.info and self.info["recorder"]["running"]) or self.recorders.enabled())
-            and not confirm(
-                self,
-                "退出套件后，正在运行的采集器会继续，自动重试将暂停。\n\n若要移动便携目录，请先在主窗口停止设备采集。仍要退出吗？",
-            )
-        ):
             return
         if not self.extensions.shutdown():
             return
@@ -1171,7 +1168,7 @@ class Window(QMainWindow):
                 self.photo.setText(capture["text"])
             return
         if r and r.get("video_released"):
-            self.photo.setText("本地录像已清理\n打印记录、切片和标注仍保留")
+            self.photo.setText("录像已清理 · 记录和标注保留\n请核对实物，无法核实时选「无法判断」")
             return
         if r and r["state"] == "printing" and not r["video"]:
             self.photo.setText("本盘尚未归档 · 暂无跟拍状态")
@@ -1181,7 +1178,7 @@ class Window(QMainWindow):
                 (
                     "无录像 · 已由本人确认反馈准确"
                     if r.get("confirmed_without_video")
-                    else "无录像 · 请核对本盘实物再确认结果\n无法核实时请选择「无法判断」"
+                    else "无录像 · 选择确定结果即表示已核对实物\n无法核实时请选择「无法判断」"
                 )
                 if r
                 else "选择其他筛选条件查看打印记录"
@@ -1295,12 +1292,12 @@ class Window(QMainWindow):
                 for n, item in plates.items()
             }
             title, ok = QInputDialog.getItem(
-                self, "核对实际打印盘号", Path(path).name, list(options), 0, False
+                self, "关联实际打印的切片",
+                f"{local_time(row['day'])} · 记录 {row['id']}\n{Path(path).name}\n"
+                "选择实际打印的盘号。确定后保存在本机，用于预测。",
+                list(options), 0, False,
             )
-            if not ok or not confirm(
-                self,
-                f"确认此文件的「{title}」就是所选记录实际打印的切片？将保存在本机并用于预测。",
-            ):
+            if not ok:
                 return
             plate = options[title]
             self.dispatch(
@@ -1340,8 +1337,7 @@ class Window(QMainWindow):
             self.tray_record.setEnabled(False)
             self.stopping(None)
         elif not self.busy and not QApplication.activeModalWidget():
-            self.restore()
-            self.pair()
+            self.start_recorder()
 
     def start_recorder(self):
         if self.busy or not self.info or self.info["recorder"]["running"]:
@@ -1350,7 +1346,15 @@ class Window(QMainWindow):
         self.start_error = ""
         if self.root in self.cameras.windows:
             self.cameras.windows[self.root].close()
-        if not rec.get("paired_lan") or rec.get("paused") or not rec.get("ca"):
+        if self.root in self.recorders.pending or self.root in self.recorders.editing:
+            self.status.setText("此设备正在启动或更新配对。")
+            return
+        if rec.get("cloud"):
+            self.resume_btn.setEnabled(False)
+            self.dispatch("cloud", {}, lambda _: self.refresh(), "正在连接拓竹云端…")
+            return
+        if not rec.get("paired_lan") or not rec.get("ca"):
+            self.restore()
             self.pair()
             return
         self.resume_btn.setEnabled(False)
@@ -1371,18 +1375,13 @@ class Window(QMainWindow):
         if suggested and rec["running"]:
             return
         if not rec["running"] and rec.get("cloud"):
-            if confirm(
-                self,
-                f"开启 {rec['host']} 的状态记录？仅从现在开始订阅状态，不获取历史、切片或录像。",
-            ):
-                self.dispatch(
-                    "cloud", {}, lambda _: self.refresh(), "正在连接拓竹云端…"
-                )
+            self.start_recorder()
             return
         if not rec["running"] and desktop.profile_host(self.root).startswith("云端A1-"):
             Account(self).exec()
             return
         dlg = Form(self, "设备采集" if rec["running"] else "连接局域网 A1")
+        dlg.device_settings_path = self.root
         if rec["running"]:
             status = dlg.note("")
 
@@ -1463,24 +1462,7 @@ class Window(QMainWindow):
         QTimer.singleShot(850, self.refresh)
 
     def change_row(self, action, **values):
-        if (
-            action == "review"
-            and values.get("label") != "unknown"
-            and not self.row["video"]
-        ):
-            row = self.row
-            answer = LABELS[values["label"]]
-            if not confirm(
-                self,
-                f"这盘没有录像。\n\n{local_time(row['day'])}  ·  {answer}\n我已亲自核对本盘实际打印结果，确认反馈及标注准确。\n\n确认保存吗？不确定时请选「无法判断」。",
-            ):
-                return
-            if not self.row or (row["id"], row["version"]) != (
-                self.row["id"],
-                self.row["version"],
-            ):
-                QMessageBox.warning(self, NAME, "记录已更新，请重新核对。")
-                return
+        if action == "review" and values.get("label") != "unknown" and not self.row["video"]:
             values["confirmed_without_video"] = True
         self.dispatch(
             action,
@@ -1526,10 +1508,13 @@ class Window(QMainWindow):
         if label_key == "visible_failure":
             self.edit_annotation(True)
             return
-        if self.row["annotation"] and not confirm(
-            self, "改判将清除当前问题、层数与三维标注。确认继续吗？"
-        ):
-            return
+        if self.row["annotation"]:
+            row = self.row
+            if not confirm(self, "改判会清除当前问题、层数与笔迹。保留标注请取消并选择编辑。继续改判？"):
+                return
+            if not self.row or (row["id"], row["version"]) != (self.row["id"], self.row["version"]):
+                self.status.setText("记录已更新，请重新选择要改判的盘。")
+                return
         self.change_row("review", label=label_key)
 
     def vision_settings(self):

@@ -1,11 +1,22 @@
 """Login is separate from per-printer recording consent."""
 
 from PySide6.QtCore import QThreadPool, QTimer, Signal, Slot
-from PySide6.QtWidgets import QComboBox, QMessageBox
+from PySide6.QtWidgets import QComboBox
 
 from . import bambu_cloud as cloud
 from . import desktop, privacy
 from .desktop_ui import Form, button, layout
+
+
+def remove_local_session(path):
+    session = path / cloud.SESSION
+    if not session.is_file():
+        return False
+    if desktop.discover(path)["running"]:
+        raise ValueError("请先关闭本机记录，等待后台进程退出。")
+    privacy.pause(path)
+    session.unlink(missing_ok=True)
+    return True
 
 
 class Account(Form):
@@ -14,7 +25,7 @@ class Account(Form):
     def __init__(self, window):
         super().__init__(window, "拓竹账号")
         self.window = window
-        self.root = window.root
+        self.root = self.device_settings_path = window.root
         self.devices = []
         self.busy = False
         self.response.connect(self.returned)
@@ -23,6 +34,7 @@ class Account(Form):
             "仅订阅所选 A1 的打印状态和进度。不会下发打印指令，也不拉取账号历史、切片或录像。云端记录可在打印结束后补关联切片。"
         )
         if (self.root / cloud.SESSION).is_file():
+            self.note("移除后需重新登录。账号绑定和历史记录保留。")
             button(self.body, "移除此设备的本机拓竹登录", self.remove, "danger")
         row = layout(horizontal=True)
         self.body.addLayout(row)
@@ -135,22 +147,14 @@ class Account(Form):
     def remove(self):
         if self.busy:
             return
-        if desktop.discover(self.root)["running"]:
-            self.notice.setText("请先关闭本机记录，等待后台进程退出。")
+        try:
+            remove_local_session(self.root)
+        except ValueError as exc:
+            self.notice.setText(str(exc))
             return
-        if (
-            QMessageBox.question(
-                self,
-                "移除登录",
-                "仅移除此设备在套件中的加密登录，不解绑拓竹账号，保留历史记录。继续吗？",
-                QMessageBox.Yes | QMessageBox.No,
-                QMessageBox.No,
-            )
-            != QMessageBox.Yes
-        ):
+        except OSError:
+            self.notice.setText("未能移除本机登录，请检查数据目录的写入权限。")
             return
-        privacy.pause(self.root)
-        (self.root / cloud.SESSION).unlink(missing_ok=True)
         self.accept()
         QTimer.singleShot(0, self.window.refresh)
 

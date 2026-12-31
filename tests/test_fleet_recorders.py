@@ -99,6 +99,29 @@ class FleetTests(unittest.TestCase):
         self.assertFalse(fr.configured(self.root))
         self.assertTrue(fr.configured(self.other))
 
+    def test_manual_cloud_resume_is_one_click_and_automatic_retry_stays_off(self):
+        (self.other / fr.bambu_cloud.SESSION).write_bytes(b"offline")
+        privacy.pause(self.other)
+        fr.configure(self.other, True)
+        self.rec.tick()
+        self.cloud.assert_not_called()
+
+        def start():
+            dlg = self.app.activeModalWidget()
+            try:
+                dlg.findChild(QTableWidget).setCurrentCell(1, 0)
+                next(b for b in dlg.findChildren(QPushButton) if b.text() == "启动采集器").click()
+                self.finish()
+            finally:
+                dlg.reject()
+
+        with patch("a1risk.fleet_ui.QMessageBox.question") as prompt:
+            QTimer.singleShot(0, start)
+            manage(self.window)
+            prompt.assert_not_called()
+        self.cloud.assert_called_once_with(self.other, guard=None)
+        self.start.assert_not_called()
+
     def test_retry_restart_backoff_stop_and_recovery(self):
         for path in (self.root, self.other):
             fr.configure(path, True)

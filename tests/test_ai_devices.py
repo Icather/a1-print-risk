@@ -102,18 +102,18 @@ class DeviceToolsTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "已在列表"):
             self.call("devices.add", ipv4="192.168.71.3")
 
-    def test_sync_uses_verified_existing_selection_and_native_dialog(self):
-        with patch.object(ai_devices, "edit_pairing", return_value="192.168.71.5") as sync:
+    def test_sync_uses_selected_device_without_opening_the_edit_form(self):
+        with (patch.object(desktop, "update_pairing", return_value={"host": "192.168.71.5"}) as sync,
+              patch.object(ai_devices, "edit_pairing") as show):
             result = self.call("devices.sync_studio_pairing", device_id=self.other_id)
-        sync.assert_called_once_with(
-            self.window, self.recorders, self.other, "192.168.71.2", "192.168.71.2", sync=True,
-        )
+        show.assert_not_called()
+        sync.assert_called_once_with(self.other, "192.168.71.2", previous_host="192.168.71.2", studio=True)
         self.assertEqual(result, {"device_id": self.other_id, "updated": True, "address": "192.168.71.5"})
         self.call("devices.set_auto_studio_sync", device_id=self.other_id, enabled=True)
         self.assertTrue(studio_pairing.enabled(self.other, "studio-121212121212"))
         self.assertFalse((self.root / studio_pairing.AUTO).exists())
 
-    def test_start_keeps_existing_resume_confirmation_and_uses_scheduler(self):
+    def test_start_resumes_explicit_target_once_without_prompt(self):
         privacy.pause(self.other)
 
         def request(path, *, resume):
@@ -121,15 +121,30 @@ class DeviceToolsTests(unittest.TestCase):
             self.recorders.pending[path] = object()
 
         self.recorders.request.side_effect = request
-        with patch("a1risk.portable.confirm", return_value=False):
+        with patch("a1risk.portable.confirm", side_effect=AssertionError("unexpected prompt")):
             result = self.call("collector.start", device_id=self.other_id)
-        self.assertTrue(result["cancelled"])
-        self.recorders.request.assert_not_called()
-        with patch("a1risk.portable.confirm", return_value=True):
-            result = self.call("collector.start", device_id=self.other_id)
+            with self.assertRaisesRegex(ValueError, "正在启动"):
+                self.call("collector.start", device_id=self.other_id)
         self.assertTrue(result["submitted"])
         self.recorders.request.assert_called_once_with(self.other, resume=True)
         self.assertTrue(privacy.paused(self.other))
+
+    def test_cloud_start_stop_and_local_logout_are_direct_and_device_scoped(self):
+        session = self.root / bambu_cloud.SESSION
+        other = self.other / bambu_cloud.SESSION
+        for file in (session, other):
+            file.write_bytes(b"offline-fixture")
+        with (patch("a1risk.portable.confirm", side_effect=AssertionError("unexpected prompt")),
+              patch.object(ai_devices, "Account", side_effect=AssertionError("unexpected dialog"))):
+            self.call("collector.start")
+            self.recorders.request.assert_called_once_with(self.root, resume=False)
+            self.call("collector.stop")
+            self.assertTrue(privacy.paused(self.root))
+            self.assertTrue(self.call("bambu.remove_local_session")["removed"])
+            self.assertFalse(self.call("bambu.remove_local_session")["removed"])
+        self.assertFalse(session.exists())
+        self.assertTrue(other.exists())
+        self.assertFalse(privacy.paused(self.other))
 
     def test_start_with_options_uses_saved_pairing_and_native_background_operation(self):
         studio_pairing.set_enabled(self.root, desktop.state(self.root)["source"], True)

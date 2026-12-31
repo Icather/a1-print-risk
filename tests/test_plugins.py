@@ -273,7 +273,7 @@ class DesktopExtensionsTests(unittest.TestCase):
         content.addLayout(prediction.plugin_actions)
         self.warning = self.enterContext(patch.object(QMessageBox, "warning"))
         self.information = self.enterContext(patch.object(QMessageBox, "information"))
-        self.ext = Extensions(window, self.rail.manage, self.registry, rail=self.rail)
+        self.ext = window.extensions = Extensions(window, self.rail.manage, self.registry, rail=self.rail)
         window.show()
         self.addCleanup(self.close_host)
 
@@ -304,7 +304,7 @@ class DesktopExtensionsTests(unittest.TestCase):
         self.ext.reload()
         return pkg
 
-    def test_catalog_waits_for_explicit_install_and_approval(self):
+    def test_catalog_click_can_be_withdrawn_and_verified_install_runs_in_background(self):
         from a1risk import plugin_catalog, plugin_ui
         from PySide6.QtCore import QThreadPool
 
@@ -314,25 +314,60 @@ class DesktopExtensionsTests(unittest.TestCase):
         with (
             patch.object(plugin_catalog, "catalog", return_value=[release]),
             patch.object(plugin_catalog, "download", return_value=pkg) as fetch,
-            patch.object(plugin_ui, "question", side_effect=[False, True]) as prompt,
+            patch.object(plugin_ui, "question", return_value=False) as prompt,
         ):
             self.rail.manage.click()
             manager = self.ext.manager
             manager.filters["catalog"].click()
             self.app.processEvents()
             fetch.assert_not_called()
-            for approve in (False, True):
-                manager.offers[pkg.key][1].click()
-                self.assertTrue(QThreadPool.globalInstance().waitForDone(4000))
-                self.app.processEvents()
-                if pkg.key in manager.ready:
-                    manager.offers[pkg.key][1].click()
-                self.assertEqual(pkg.key in self.registry.keys(), approve)
-                self.assertEqual(pkg.key in self.rail.items, approve)
-                self.assertNotIn(module_name(pkg), sys.modules)
-            self.assertEqual(prompt.call_count, 2)
+            manager.offers[pkg.key][1].click()
+            self.assertEqual(manager.offers[pkg.key][1].text(), "取消安装")
+            manager.offers[pkg.key][1].click()
+            self.assertTrue(QThreadPool.globalInstance().waitForDone(4000))
+            self.app.processEvents()
+            self.assertFalse(self.registry.keys())
+
+            manager.offers[pkg.key][1].click()
+            manager.filters["all"].click()
+            self.window.hide()
+            self.assertTrue(QThreadPool.globalInstance().waitForDone(4000))
+            self.app.processEvents()
+            self.assertEqual(self.registry.keys(), [pkg.key])
+            self.assertIn(pkg.key, self.rail.items)
+            self.assertNotIn(module_name(pkg), sys.modules)
+            prompt.assert_not_called()
             self.assertEqual(fetch.call_count, 2)
+            manager.filters["catalog"].click()
             self.assertFalse(manager.offers[pkg.key][1].isEnabled())
+
+    def test_catalog_rejects_wrong_bytes_and_respects_later_local_changes(self):
+        from a1risk import plugin_catalog, plugin_ui
+        from PySide6.QtCore import QThreadPool
+
+        pkg = package({"api": 2, "ui": {"icon": "book"}}, source=WORKSPACE_PLUGIN)
+        other = package({"api": 2, "ui": {"icon": "box"}}, source=WORKSPACE_PLUGIN)
+        self.packages.extend([pkg, other])
+        release = plugin_catalog.Release(pkg.manifest, "demo/example", "test.a1plugin", pkg.digest)
+        with (patch.object(plugin_catalog, "catalog", return_value=[release]),
+              patch.object(plugin_catalog, "download", side_effect=[other, pkg]),
+              patch.object(plugin_ui, "question") as prompt):
+            self.rail.manage.click()
+            manager = self.ext.manager
+            manager.filters["catalog"].click()
+            manager.offers[pkg.key][1].click()
+            self.assertTrue(QThreadPool.globalInstance().waitForDone(4000))
+            self.app.processEvents()
+            self.assertFalse(self.registry.keys())
+            manager.offers[pkg.key][1].click()
+            self.assertTrue(QThreadPool.globalInstance().waitForDone(4000))
+            self.registry.install(other, other.digest)
+            self.registry.enable(other.key, False)
+            self.app.processEvents()
+            current, enabled = self.registry.read(pkg.key)
+            self.assertEqual(current.digest, other.digest)
+            self.assertFalse(enabled)
+            prompt.assert_not_called()
 
     def test_management_button_opens_native_page_without_running_plugins(self):
         late = self.install_fixture("local_late", "日志分析", ui={"icon": "chart", "order": 60})
@@ -436,7 +471,7 @@ class DesktopExtensionsTests(unittest.TestCase):
         uninstall = next(action for action in actions if action.text().startswith("卸载"))
         with patch.object(plugin_ui, "question", return_value=True) as confirm_remove:
             uninstall.trigger()
-        confirm_remove.assert_called_once()
+        confirm_remove.assert_not_called()
         self.assertEqual(self.registry.keys(), [])
         self.assertNotIn(pkg.key, manager.cards)
         self.assertNotIn(pkg.key, self.rail.items)

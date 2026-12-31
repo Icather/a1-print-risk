@@ -111,6 +111,7 @@ class Host(QObject):
         self.jobs = {}
         self.waiters = {}
         self.packages = {}
+        self.studio_sync = {}
         self.dialog = None
         self.base = {}
         self.cache = {}
@@ -279,8 +280,15 @@ class Host(QObject):
             return {"error": "printer_switch_in_progress"}
         if (mode != "read" or spec.get("ui")) and getattr(self.window, "_background_update", None):
             return {"error": "update_in_progress"}
-        if (mode != "read" or spec.get("ui")) and QApplication.activeModalWidget():
-            return {"error": "awaiting_user"}
+        # A modal owns foreground interaction only. Background operations check the
+        # affected profile, record revision or plugin workspace independently.
+        foreground = spec.get("ui") or name in (
+            "app.open", "plugins.open", "devices.open", "devices.edit_pairing",
+            "collector.open_options", "bambu.open_account", "records.show", "video.control",
+            "video.cleanup_review", "contribution.open_review",
+        )
+        if foreground and QApplication.activeModalWidget():
+            return {"error": "dialog_busy"}
         if mode == "confirm" or spec.get("worker") or name in ("app.open", "plugins.open"):
             self.expire()
             if len(self.jobs) >= 128 or sum(j["status"] == "running" for _, j in self.jobs.values()) >= 8:
@@ -318,6 +326,15 @@ class Host(QObject):
             name = b.spec["name"]
             self.packages[key] = (name, args)
             QThreadPool.globalInstance().start(PluginWork(self, key, lambda: ai_plugins.prepare(name, args)))
+        elif b.spec["name"] == "devices.sync_studio_pairing":
+            try:
+                path = ai_devices.reserve_sync(self.window, args)
+                self.studio_sync[key] = path
+                device = SimpleNamespace(root=path)
+                worker = Work(self, key, lambda: b.handler(device, b.spec["name"], {}))
+                QThreadPool.globalInstance().start(worker)
+            except (ValueError, RuntimeError, OSError):
+                self.complete(key, {"error": "device_unavailable", "message": "设备已变化或正在处理其他操作。"})
         elif b.spec.get("worker"):
             # Capture the library on acceptance, before a queued worker can be retargeted.
             if b.handler in (ai_records.ai_call, ai_devices.ai_call):
@@ -327,8 +344,15 @@ class Host(QObject):
                 worker = Work(self, key, lambda: self.invoke(b, args))
             QThreadPool.globalInstance().start(worker)
         else:
+            accepted_root = self.window.root
+
             def run():
                 if key not in self.jobs:
+                    return
+                if b.handler is ai_devices.ai_call and (
+                    self.window.root != accepted_root or getattr(self.window, "switching_printer", None)
+                ):
+                    self.complete(key, {"error": "device_changed"})
                     return
                 if b.digest and self.bindings().get(b.spec["name"]) != b:
                     self.complete(key, {"error": "plugin_changed"})
@@ -337,6 +361,13 @@ class Host(QObject):
             QTimer.singleShot(0, self, run)
 
     def complete(self, key, result):
+        path = self.studio_sync.pop(key, None)
+        if path is not None:
+            self.window.recorders.editing.discard(path)
+            if result.get("updated"):
+                self.window.recorders.reset(path)
+            if not self.window.exiting:
+                self.window.refresh()
         if key not in self.jobs:
             return
         item = self.jobs[key][1]
@@ -345,7 +376,7 @@ class Host(QObject):
             prepared = result
             if getattr(self.window, "_background_update", None):
                 result = {"error": "update_in_progress"}
-            elif self.window.exiting or QApplication.activeModalWidget():
+            elif self.window.exiting:
                 result = {"error": "desktop_busy"}
             elif isinstance(prepared, dict) and "error" in prepared:
                 result = prepared

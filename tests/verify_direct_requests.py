@@ -21,11 +21,23 @@ def ai_tools(plugin_id):
 
 def ai_call(page, name, args):
     page.calls = getattr(page, "calls", 0) + 1
+    if page.calls == 3:
+        ext = page.window().extensions
+        ext.launch("a1_print_board")
+        board = ext.opened["a1_print_board"]
+        board.create_project()
+        page.editor = board.dialog
+        page.editor.name.setText("未保存的项目名")
+    if page.calls == 4:
+        active = QApplication.activeModalWidget() is page.editor
+        draft = page.editor.name.text()
+        page.editor.reject()
+        return dict(draft=draft, modal=active)
     return dict(calls=page.calls, enabled=args["enabled"], modal=bool(QApplication.activeModalWidget()))
 """
 
 
-def check(exe, work):
+def check(exe, work, board_path=None):
     root = work / "data"
     root.mkdir()
     env = dict(os.environ, LOCALAPPDATA=str(work), APPDATA=str(work), QT_QPA_PLATFORM="offscreen",
@@ -39,6 +51,12 @@ def check(exe, work):
             z.writestr("plugin/__init__.py", PROBE + EXTRA)
         probe = plugins.parse(buf.getvalue())
     reg.install(probe, probe.digest)
+    expected_plugins = {probe.key}
+    if board_path:
+        board = plugins.inspect_package(board_path)
+        assert board.key == "a1_print_board"
+        reg.install(board, board.digest)
+        expected_plugins.add(board.key)
     command = ([sys.executable] if exe.suffix == ".py" else []) + [str(exe), "--data", str(root)]
     flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
@@ -63,7 +81,7 @@ def check(exe, work):
             {"name": "proof.apply", "arguments": {"enabled": "no"}},
             {"name": "proof.apply", "arguments": {"enabled": True}, "wait_ms": 4000})
         assert status["active_plugin"] == probe.key, status
-        assert [item["plugin_id"] for item in installed["plugins"]] == [probe.key], installed
+        assert {item["plugin_id"] for item in installed["plugins"]} == expected_plugins, installed
         spec, = listing["tools"]
         assert spec["annotations"]["destructiveHint"] and "app.request_status" in spec["description"]
         assert "批准" not in spec["description"]
@@ -85,6 +103,23 @@ def check(exe, work):
         assert next(t for t in tools if t["name"] == "proof.apply") == spec
         assert "须在套件内完成" not in next(t["description"] for t in tools if t["name"] == "app.request_status")
         print("PASS", status["version"], "CLI + MCP / 2 calls / no dialog / invalid input rejected / stable receipts")
+        if board_path:
+            create = {"name": "board.project", "arguments": {"name": "进度核对", "request_id": "probe-one"}}
+            project, = call(create)
+            assert project.get("saved"), project
+            state, = call({"name": "board.overview"})
+            item, = state["projects"]
+            opened, = call({"name": "proof.apply", "arguments": {"enabled": True}, "wait_ms": 4000})
+            assert opened["result"]["modal"], opened
+            update = {"name": "board.project", "arguments": {"project_id": item["id"], "revision": item["revision"],
+                      "next_step": "进度已更新", "request_id": "probe-two"}}
+            first, replay, state, editor = call(update, update, {"name": "board.overview"},
+                {"name": "proof.apply", "arguments": {"enabled": False}, "wait_ms": 4000})
+            assert first.get("saved") and not first["replayed"] and replay.get("replayed"), (first, replay)
+            saved, = state["projects"]
+            assert saved["revision"] == item["revision"] + 1 and saved["next_step"] == "进度已更新"
+            assert editor["result"] == {"draft": "未保存的项目名", "modal": True}, editor
+            print("PASS", board.manifest["version"], "open board editor / background change / replay / draft retained")
     finally:
         (root / "done").touch()
         try:
@@ -99,6 +134,7 @@ def check(exe, work):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("exe", type=Path)
+    parser.add_argument("--board", type=Path)
     args = parser.parse_args()
     with tempfile.TemporaryDirectory() as directory:
-        check(args.exe.resolve(strict=True), Path(directory))
+        check(args.exe.resolve(strict=True), Path(directory), args.board)
