@@ -85,7 +85,7 @@ def verify(work, previous, packaged):
 
     def result(name, /, **args):
         res = request(name, **args)
-        if isinstance(res, dict) and res.get("request_id"):
+        if isinstance(res, dict) and res.get("status") == "running" and res.get("request_id"):
             key = res["request_id"]
             def poll():
                 step = request("app.request_status", request_id=key)
@@ -151,6 +151,7 @@ def verify(work, previous, packaged):
         if newer:
             assert result("plugins.install_catalog", plugin_id=board)["changed"]
             saved = result("board.project", name="换版验证", request_id="first-project")
+            assert saved["saved"] and saved["request_id"] == "first-project", saved
         else:
             saved = result("queue.save_project", name="换版验证")
         listing = "board.overview" if newer else "queue.projects"
@@ -176,7 +177,7 @@ def verify(work, previous, packaged):
         assert after["version"] == alt and not after["visible"] and after["active_plugin"] == "ai_probe", after
         assert updates.selected(home, updates.WORKER) == old
         assert updates.selected(home, updates.UI) == home / updates.VERSIONS / alt / updates.EXE
-        assert "换版验证" in str(result(listing))
+        # Reading a plugin creates its desktop page. Verify enable/disable before that first read.
         assert result("app.versions")["current"] == alt
         print("hidden update, queue, worker, request status OK", flush=True)
         with Client(new, data) as peer:
@@ -199,6 +200,10 @@ def verify(work, previous, packaged):
             assert result("plugins.set_enabled", plugin_id=switchable, enabled=newer)["changed"]
             peer.changed(before)
             assert set(peer.catalog()) == initial
+            assert "换版验证" in str(result(listing))
+            if newer:
+                blocked = request("plugins.set_enabled", plugin_id=board, enabled=False)
+                assert blocked.get("reason") == "workspace_open", blocked
             before = peer.notices
             ui = updates.selected(home, updates.UI)
             pids = {p.pid for p in test_procs(work) if Path(p.exe()) == ui}
