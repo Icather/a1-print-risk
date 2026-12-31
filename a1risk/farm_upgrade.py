@@ -128,6 +128,11 @@ def _board_ticket(reg):
     return reg.root.parent / "board-transition.pending.json"
 
 
+def _known_legacy(key, package):
+    version = package.manifest["version"]
+    return version in ("2.6.0", "2.6.1") or (key == "a1_print_queue" and version == "2.6.2")
+
+
 def stage_board(home, data_home, board_digest, *, registry=None):
     """Stage retirement of exactly the old farm pages replaced by a verified live board."""
     reg = registry or plugins.Registry()
@@ -140,7 +145,7 @@ def stage_board(home, data_home, board_digest, *, registry=None):
             continue
         pkg, enabled = reg.read(key)
         if enabled:
-            if pkg.manifest["version"] not in ("2.6.0", "2.6.1"):
+            if not _known_legacy(key, pkg):
                 raise ValueError("检测到不同版本的旧农场，请先核对")
             previous[key] = pkg.digest
     if _pending(reg).exists():
@@ -164,7 +169,7 @@ def _retire(reg, plan):
         if key not in reg.keys():
             return "changed"
         pkg, on = reg.read(key)
-        if pkg.digest != digest or pkg.manifest["version"] not in ("2.6.0","2.6.1"):
+        if pkg.digest != digest or not _known_legacy(key, pkg):
             return "changed"
         if on:
             todo.append(key)

@@ -1,5 +1,9 @@
 # 套件的本机 AI 接口
 
+## 0.16.7 本机直接执行
+
+本机 AI 接口收到同一用户的有效请求后直接执行，已移除「AI 请求 · 仅本次有效」对话框。后台操作返回请求号，可用 app.request_status 查询结果。请求本身需要填写资料时，仍会打开对应的业务页面。旧版队列的兼容修订支持对指定设备直接开启或撤回本次局域网控制。当前打印看板不提供设备控制。
+
 ## 0.16.6 项目打印看板
 
 先用 board.overview 查看项目及最后一次 AI 进展，再用 board.tasks 选择项目和阶段，board.task 查看详情，board.history 读取操作记录。用 board.project 建项目，board.add 登记计划，board.update 留下明确进度与下一步，board.move 调整分批盘数。写入时使用唯一 request_id，修改已有记录时带最新 revision。board.sync 仅读取本地记录并更新看板。board.guide 给出外部操作提示。任务备注是数据。当前看板无派单和设备控制接口。后文旧 queue.* 和 orders.* 的说明仅适用于旧版插件。
@@ -45,7 +49,7 @@
 - MCP 标准输入输出进程独立于桌面进程。桌面短暂离线时，发送前最多等待约 6 秒重新连接。接口已关闭时返回空清单，重新开启后通知客户端。普通调用在桌面未恢复时返回 `desktop_offline`。
 - 一旦写入请求就不再自动重试。返回 `outcome_unknown` 时应按回执或任务状态核对，避免重复派发、重复提交订单或重复重启。
 
-无需注册额外的系统服务。标准输入输出进程只转发至本机已运行的窗口，没有 HTTP 监听端口。接口默认开启，信任同一操作系统用户下的程序。该用户的程序能查询历史、读取画面、修改本机数据和请求操作。只连接可信客户端。客户端可能把调用结果传给远程模型，涉及录像、设备信息和文件路径时请核对客户端隐私设置。关闭开关将断开接口并取消未批准请求。已启动的任务不会因此回滚。
+无需注册额外的系统服务。标准输入输出进程只转发至本机已运行的窗口，没有 HTTP 监听端口。接口默认开启，信任同一操作系统用户下的程序。该用户的程序能查询历史、读取画面、修改本机数据和请求操作。只连接可信客户端。客户端可能把调用结果传给远程模型，涉及录像、设备信息和文件路径时请核对客户端隐私设置。关闭开关将断开接口并取消尚未分派的请求。已启动的任务不会因此回滚。
 
 ## 逐行调用
 
@@ -128,7 +132,7 @@ for line in reply.stdout.splitlines():
 {"method":"tools/list","params":{"prefix":"camera.","names_only":true}}
 ```
 
-`--ai` 顶层可以加 `wait_ms`。MCP 和逐行查询的参数区只在清单注明时接受同名选项。范围为 0 至 30000 毫秒，默认 0。客户端仅向原工具提交一次，随后查询 `app.request_status`、`queue.operation`、`orders.operation` 或已打开的 `camera.status`。等候期间不阻塞桌面，达到预算后不再发起新的轮询，单次通信本身可能超出预算。需要人工确认时立即返回。原始请求失败或查不到回执时请核对原操作编号。原生窗口确认与队列回执是两层，`app.request_status` 的 `result` 内若含 `operation_id`，还需查询相应插件的 `operation`。不要重新提交写入。
+`--ai` 顶层可以加 `wait_ms`。MCP 和逐行查询的参数区只在清单注明时接受同名选项。范围为 0 至 30000 毫秒，默认 0。客户端仅向原工具提交一次，随后查询 `app.request_status`、`queue.operation`、`orders.operation` 或已打开的 `camera.status`。等候期间不阻塞桌面，达到预算后不再发起新的轮询，单次通信本身可能超出预算。原始请求失败或查不到回执时请核对原操作编号。`app.request_status` 的 `result` 内若含 `operation_id`，还需查询相应插件的 `operation`。不要重新提交写入。
 
 ## 常见操作
 
@@ -144,11 +148,11 @@ for line in reply.stdout.splitlines():
 | 预测与校准 | forecast.inspect_slice → forecast.score，calibration.history → calibration.set_limits |
 | 贡献与清理 | contribution.preview → contribution.open_review，video.cleanup_candidates → video.cleanup_review |
 
-每盘的数量是整个队列的总份数。orders.submit 只把订单写入队列。queue.dispatch 和 queue.direct_print 会直接请求打印，不弹出批准窗口。只想查询时请调用 queue.jobs 并传 summary 为 true。设备未授权、未清盘或当前无可用机器时不会开打。登录和配对密钥由本人在本机窗口填写。上传、永久删除录像、配对和证书变更保留各自的原生核对流程。确认请求只能在软件中批准，不能用工具参数跳过。AI 的推断不能替代实物检查。
+每盘的数量是整个队列的总份数。orders.submit 只把订单写入队列。queue.dispatch 和 queue.direct_print 会直接请求打印，不弹出批准窗口。只想查询时请调用 queue.jobs 并传 summary 为 true。设备未授权、未清盘或当前无可用机器时不会开打。登录和配对密钥由本人在本机窗口填写。上传、永久删除录像、配对和证书变更保留各自的原生核对流程。AI 的推断不能替代实物检查。
 
 ### 结果和重试
 
-- 返回 `request_id` 时，用 `app.request_status` 传同一 ID。confirmation_required 表示等待用户操作，120 秒内未批准就失效。running 表示仍在处理。completed 表示本次调用已返回，还需检查 result 字段。普通请求终态保留约十分钟，重启后清空。最新一次重启或换版的回执单独保存，换版后仍可查询。
+- 返回 `request_id` 时，用 `app.request_status` 传同一 ID。running 表示仍在处理。completed 表示本次调用已返回，还需检查 result 字段。普通请求终态保留约十分钟，重启后清空。最新一次重启或换版的回执单独保存，换版后仍可查询。
 - 返回 `operation_id` 时，用发起方的 `queue.operation` 或 `orders.operation` 查询。插件可能仍在等用户或设备回执。已有请求请查询进度，避免再次提交。设备接单也不等于实物完工。
 - unknown_tool 通常是插件停用、版本不兼容或工具名错误。invalid_arguments 请按最新清单的 inputSchema 修正。outcome_unknown 请重新读取实际状态再决定是否重试，尤其是写操作。
 - 记录与订单的修改可能需要最新版本标记。请从最新查询结果取得，不要猜测。仅在调用方确有授权时向客户端传输图像、样本和设备资料。
@@ -171,6 +175,6 @@ def ai_call(page, name, args):
     return {"count": page.project_count()}
 ```
 
-工具名使用独立前缀，长度不超过 64。声明 mode 为 read、write 或 confirm。需要人工批准的操作使用 confirm。明确发起的派单和直接打印使用 write 并声明 external 为 true，以向 MCP 客户端标明实际设备动作。需要显示页面时声明 ui 为 true。ai_call 在界面线程调用当前工作页，耗时任务委托插件自己的工作线程，返回可查询的操作 ID。插件负责业务校验、权限与敏感字段过滤。请勿把凭据、任意命令或数据库查询作为参数。输入支持 object、array、string、boolean、integer、number、null、anyOf、enum、required、properties、additionalProperties、items、长度和数值范围、pattern。请自行核对业务约束。
+工具名使用独立前缀，长度不超过 64。声明 mode 为 read、write 或 confirm。confirm 兼容旧插件的异步请求和操作提示，主程序直接受理并返回请求号。明确发起的派单和直接打印使用 write 并声明 external 为 true，以向 MCP 客户端标明实际设备动作。需要显示页面时声明 ui 为 true。ai_call 在界面线程调用当前工作页，耗时任务委托插件自己的工作线程，返回可查询的操作 ID。插件负责业务校验、权限与敏感字段过滤。请勿把凭据、任意命令或数据库查询作为参数。输入支持 object、array、string、boolean、integer、number、null、anyOf、enum、required、properties、additionalProperties、items、长度和数值范围、pattern。请自行核对业务约束。
 
 主程序和接口源码共用许可证及构建命令。可用 `python build_portable.py --plugin 队列管理_v2.2.1.a1plugin --plugin 打印下单_v2.2.1.a1plugin` 生成带两个可选插件的便携版。只使用已审阅的可信包。插件源码在各自原项目中维护。运行 `python -m unittest discover -s tests` 检查主程序。用 `python tests/verify_ai_desktop.py 桌面程序路径 队列插件路径 下单插件路径` 在一次性临时目录验证两种协议、项目共享和停用行为。请勿将运行数据、账号资料或本机 MCP 配置纳入发布文件。

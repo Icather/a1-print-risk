@@ -142,7 +142,7 @@ class BackgroundUpdates(unittest.TestCase):
         )
 
     def assert_no_manual_ui(self, *, visible=False):
-        self.assertEqual(self.window.ai.prompts, {})
+        self.assertIsNone(QApplication.activeModalWidget())
         self.assertIsNone(self.window.ai.dialog)
         self.assertEqual(self.window.isVisible(), visible)
         self.window.restore.assert_not_called()

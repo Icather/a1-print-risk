@@ -80,6 +80,21 @@ class BoardTransitionTests(unittest.TestCase):
             self.stage()
         self.assertEqual([True, True], self.old())
 
+    def test_direct_queue_keeps_version_and_approved_retirement(self):
+        direct = package(change.PAIR[0], "2.6.2")
+        self.reg.install(direct, direct.digest)
+        self.stage()
+        self.assertEqual("installed", self.run_plan())
+        self.assertEqual([False, False], self.old())
+        self.assertEqual(direct.digest, self.reg.read(change.PAIR[0])[0].digest)
+
+    def test_unknown_version_does_not_replace_authorized_pair(self):
+        newer = package(change.PAIR[1], "2.6.2")
+        self.reg.install(newer, newer.digest)
+        with self.assertRaises(ValueError):
+            self.stage()
+        self.assertEqual([True, True], self.old())
+
     def test_restore_on_error(self):
         self.stage()
         original = self.reg.enable

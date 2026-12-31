@@ -16,7 +16,8 @@ if importlib.util.find_spec("PySide6") is None:
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 from PySide6.QtCore import QThreadPool
-from PySide6.QtWidgets import QApplication, QWidget
+from PySide6.QtWidgets import QApplication, QDialog, QWidget
+from unittest.mock import patch
 
 from a1risk.ai_host import Binding, Host, config, tool
 from a1risk.ai_protocol import route, validate
@@ -132,26 +133,58 @@ class Api(unittest.TestCase):
         binding.handler = lambda w, n, a: calls.append((w, n, a)) or {"preview_open": True}
         self.assertEqual(self.h.dispatch({"name": "camera.open", "arguments": args}), {"preview_open": True})
         self.assertEqual(calls, [(self.w, "camera.open", args)])
-        self.assertEqual(self.h.prompts, {})
+        self.assertIsNone(QApplication.activeModalWidget())
         self.assertEqual(self.h.jobs, {})
 
-    def test_prompt(self):
+    def test_legacy_confirm_executes_once_without_ui(self):
         calls = []
-        self.h.base["example"] = Binding(tool("example", "一次确认", "confirm"), lambda *_: calls.append(1) or {})
-        for action, state in [("reject", "rejected"), ("expire", "expired"), ("accept", "completed")]:
-            req = self.h.dispatch({"name": "example"})
+        spec = tool("example", "本地操作", "confirm", enabled={"type": "boolean"})
+        b = Binding(spec, lambda w, n, args: calls.append(args) or {"applied": True})
+        self.h.base["example"] = b
+        self.assertTrue(b.public()["annotations"]["destructiveHint"])
+        self.assertNotIn("人工批准", b.public()["description"])
+        with patch.object(self.w, "restore") as restore, patch.object(QDialog, "open") as show:
+            self.assertEqual(self.h.dispatch({"name": "example", "arguments": {"enabled": "true"}})["error"],
+                             "invalid_arguments")
+            self.assertFalse(self.h.jobs)
+            req = self.h.dispatch({"name": "example", "arguments": {"enabled": True}})
+            self.assertEqual(req["status"], "running")
             key = req["request_id"]
-            self.assertFalse(calls)
-            self.assertEqual(self.h.dispatch({"name": "example"})["error"], "awaiting_user")
-            if action == "expire":
-                self.h.jobs[key] = (time.monotonic() - 121, req)
-                self.h.expire()
-            else:
-                getattr(self.h.prompts[key], action)()
-            self.wait(lambda: self.h.jobs[key][1]["status"] == state)
-            self.assertEqual(self.h.dispatch({"name": "app.request_status",
-                                             "arguments": {"request_id": key}})["status"], state)
-        self.assertEqual(calls, [1])
+            status = {"name": "app.request_status", "arguments": {"request_id": key}}
+            self.wait(lambda: self.h.dispatch(status)["status"] == "completed")
+            for _ in range(3):
+                self.assertEqual(self.h.dispatch(status)["result"], {"applied": True})
+            self.assertEqual(calls, [{"enabled": True}])
+            show.assert_not_called()
+            restore.assert_not_called()
+            self.assertFalse(self.w.isVisible())
+            self.h.jobs[key] = (time.monotonic()-610, self.h.jobs[key][1])
+            self.h.expire()
+            self.assertEqual(self.h.dispatch(status)["error"], "unknown_request")
+
+    def test_direct_worker_receipt_over_local_transport(self):
+        calls = []
+        b = Binding(dict(tool("example.background", "本地操作", "confirm"), worker=True),
+                    lambda *_: calls.append(1) or {"applied": True})
+        self.h.base[b.spec["name"]] = b
+        with patch.object(self.w, "restore") as restore, patch.object(QDialog, "open") as show:
+            req, = self.client({"name": b.spec["name"]})
+            self.assertEqual(req["status"], "running")
+            key = req["request_id"]
+            self.wait(lambda: self.h.jobs[key][1]["status"] == "completed")
+            self.assertTrue(self.h.jobs[key][1]["result"]["applied"])
+            self.assertEqual(calls, [1])
+            show.assert_not_called()
+            restore.assert_not_called()
+
+    def test_direct_cancel_on_endpoint_shutdown(self):
+        calls = []
+        self.h.base["example"] = Binding(tool("example", "操作", "confirm"), lambda *_: calls.append(1))
+        self.assertEqual(self.h.dispatch({"name": "example"})["status"], "running")
+        self.h.stop()
+        self.app.processEvents()
+        self.assertFalse(calls)
+        self.assertFalse(self.h.jobs)
 
     def test_plugin_lifetime(self):
         ext = self.w.extensions
@@ -166,8 +199,8 @@ class Api(unittest.TestCase):
         self.assertTrue(self.h.dispatch({"name": "sample.read"})["ok"])
         key = self.h.dispatch({"name": "sample.do"})["request_id"]
         package.digest = "replaced"
-        self.h.prompts[key].accept()
-        self.assertEqual(self.h.jobs[key][1]["status"], "plugin_changed")
+        self.wait(lambda: self.h.jobs[key][1]["status"] == "failed")
+        self.assertEqual(self.h.jobs[key][1]["result"]["error"], "plugin_changed")
         ext.entries["test"] = (meta, False, "first")
         self.assertEqual(self.h.dispatch({"name": "sample.read"})["error"], "unknown_tool")
 

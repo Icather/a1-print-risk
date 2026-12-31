@@ -70,7 +70,7 @@ def ai_tools():
         tool('records.show', '在桌面结果标注界面选中指定盘。', obj({'id': ID}, 'id'), 'write', worker=False),
         tool('records.get', '查看指定盘的记录、结果、版本、逐层/录像可用性和标注。', obj({'id': ID}, 'id')),
         tool('records.issues', '列出套件支持的人工作品结果与问题分类。', obj({})),
-        tool('records.review', '保存或改判一盘的人工结果及标注。无可用录像时须由本人亲自核对实物并确认准确。省略 annotation 将清除原问题和标注。',
+        tool('records.review', '保存或改判一盘的人工结果及标注。无录像时只提交已核对的实物结论，提交确定标签即记录为已核对。未核实用 unknown。省略 annotation 将清除原问题和标注。',
              obj({'id': ID, 'version': VERSION, 'label': choices(*LABELS), 'reason': choices(*ISSUES),
                   'annotation': ANNOTATION, 'custom_issue': {'type': 'string', 'maxLength': 80},
                   'onset_frame': integer(0, 10000000), 'model_marks': nullable(MODEL_MARKS),
@@ -260,7 +260,7 @@ def change_record(store, args, action):
         elif args.get('model_file'):
             raise ValueError('请选择随该模型保存的标注笔迹。')
         if args['label'] != 'unknown' and (not row['video'] or row['released']):
-            # This route runs only after the bridge's per-operation desktop confirmation.
+            # The caller submits an explicit reviewed label. Unknown is never an attestation.
             data['confirmed_without_video'] = True
     return dashboard.api(store, action, data)
 

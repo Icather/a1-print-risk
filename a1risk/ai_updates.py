@@ -213,8 +213,8 @@ def busy_reason(w, *, desktop_restart=False):
     if any(widget.isVisible() and widget is not w and widget.parent() is not None
            and widget.windowType() in (Qt.Dialog, Qt.Tool) for widget in QApplication.topLevelWidgets()):
         return "dialog_open"
-    if w.ai.prompts or any(rec["status"] == "running" and rec.get("name") != "app.versions"
-                           for _, rec in w.ai.jobs.values()):
+    if any(rec["status"] == "running" and rec.get("name") != "app.versions"
+           for _, rec in w.ai.jobs.values()):
         return "request_in_progress"
     if w.recorders.pending or w.recorders.editing or w.cameras.windows:
         return "device_busy"

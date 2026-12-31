@@ -319,7 +319,7 @@ class Dashboard(BaseHTTPRequestHandler):
             "/app.js?v=0.16.2": ("app.js", "text/javascript"),
             "/app.js?v=0.16.3": ("app.js", "text/javascript"),
             "/app.js?v=0.16.4": ("app.js", "text/javascript"),
-            "/app.js?v=0.16.6": ("app.js", "text/javascript"),
+            "/app.js?v=0.16.7": ("app.js", "text/javascript"),
             "/app.css": ("app.css", "text/css"),
             "/app.css?v=0.13.0": ("app.css", "text/css"),
             "/app.css?v=0.14.0": ("app.css", "text/css"),
@@ -330,7 +330,7 @@ class Dashboard(BaseHTTPRequestHandler):
             "/app.css?v=0.16.2": ("app.css", "text/css"),
             "/app.css?v=0.16.3": ("app.css", "text/css"),
             "/app.css?v=0.16.4": ("app.css", "text/css"),
-            "/app.css?v=0.16.6": ("app.css", "text/css"),
+            "/app.css?v=0.16.7": ("app.css", "text/css"),
         }
         if self.path not in assets or self.headers.get("Host") != self.server.hostport:
             return self.send_error(404)

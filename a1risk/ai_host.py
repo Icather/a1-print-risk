@@ -8,15 +8,15 @@ import time
 from pathlib import Path
 from types import SimpleNamespace
 
-from PySide6.QtCore import QObject, QRunnable, QThreadPool, QTimer, Qt, Signal
+from PySide6.QtCore import QObject, QRunnable, QThreadPool, QTimer, Signal
 from PySide6.QtNetwork import QLocalServer, QLocalSocket
-from PySide6.QtWidgets import (QApplication, QCheckBox, QDialog, QDialogButtonBox, QHBoxLayout,
+from PySide6.QtWidgets import (QApplication, QCheckBox, QDialog, QHBoxLayout,
                                QLabel, QLineEdit, QListWidget, QPlainTextEdit, QPushButton,
                                QSplitter, QVBoxLayout)
 from . import ai_devices, ai_plugins, ai_records, ai_updates, updates
 from .ai_protocol import MAX_CALL, MAX_REPLY, catalog_changed, encode, endpoint, validate
 
-LABELS = {"read": "查询", "write": "操作", "confirm": "人工确认"}
+LABELS = {"read": "查询", "write": "操作", "confirm": "直接执行"}
 PAGES = ("results", "predict", "fleet", "history", "calibration", "plugins", "upgrade",
          "vision", "contribution", "data", "ai")
 
@@ -35,7 +35,7 @@ def app_tools():
     key = {"type": "string", "maxLength": 80, "minLength": 1}
     return [
         tool("app.status", "查询桌面版本、窗口是否可见或已最小化、忙碌状态和工具数量。"),
-        tool("app.request_status", "查询确认或后台请求结果。确认须在套件内完成，勿重复提交。", request_id=key),
+        tool("app.request_status", "查询已提交的后台操作。使用原请求号，勿重复提交。", request_id=key),
         tool("app.open", "手动显示结果、预测、多机、历史、校准、插件、升级、视觉、贡献、数据目录或接口。"
              "AI 后台升级直接用 app.upgrade 传 ZIP 路径，无需打开窗口。",
              "write", page={"type": "string", "enum": list(PAGES)}),
@@ -54,7 +54,7 @@ class Binding:
 
     def public(self):
         mode = self.spec["mode"]
-        note = " 需本机人工批准，用 app.request_status 查询。" if mode == "confirm" else ""
+        note = " 收到请求号后用 app.request_status 查询，勿重复提交。" if mode == "confirm" else ""
         return {"name": self.spec["name"], "description": self.spec["description"] + note,
                 "inputSchema": self.spec["inputSchema"],
                 "annotations": {"readOnlyHint": mode == "read" and not self.spec.get("ui"),
@@ -109,7 +109,6 @@ class Host(QObject):
         self.finished.connect(self.complete)
         self.sockets = set()
         self.jobs = {}
-        self.prompts = {}
         self.waiters = {}
         self.packages = {}
         self.dialog = None
@@ -142,8 +141,6 @@ class Host(QObject):
         self.jobs.clear()
         self.waiters.clear()
         self.packages.clear()
-        for dialog in list(self.prompts.values()):
-            dialog.reject()
         for sock in list(self.sockets):
             sock.abort()
 
@@ -282,24 +279,22 @@ class Host(QObject):
             return {"error": "printer_switch_in_progress"}
         if (mode != "read" or spec.get("ui")) and getattr(self.window, "_background_update", None):
             return {"error": "update_in_progress"}
-        if (mode != "read" or spec.get("ui")) and (QApplication.activeModalWidget() or self.prompts):
+        if (mode != "read" or spec.get("ui")) and QApplication.activeModalWidget():
             return {"error": "awaiting_user"}
         if mode == "confirm" or spec.get("worker") or name in ("app.open", "plugins.open"):
             self.expire()
             if len(self.jobs) >= 128 or sum(j["status"] == "running" for _, j in self.jobs.values()) >= 8:
                 return {"error": "busy"}
             key = secrets.token_hex(16)
-            state = "confirmation_required" if mode == "confirm" else "running"
-            result = {"request_id": key, "status": state, "name": name}
+            # Older plugins use "confirm" in their public schema. Keep their
+            # asynchronous receipt and effect metadata, without a host dialog.
+            result = {"request_id": key, "status": "running", "name": name}
             self.jobs[key] = (time.monotonic(), result)
-            if mode == "confirm":
-                self.prompt(key, b, args)
-            else:
-                self.execute(key, b, args)
-                if sock is not None and spec.get("worker"):
-                    self.waiters[key] = sock
-                    QTimer.singleShot(1500, self, lambda: self.release(key))
-                    return None
+            self.execute(key, b, args)
+            if sock is not None and spec.get("worker") and mode != "confirm":
+                self.waiters[key] = sock
+                QTimer.singleShot(1500, self, lambda: self.release(key))
+                return None
             return result
         return safe_call(lambda: self.invoke(b, args))
 
@@ -350,7 +345,7 @@ class Host(QObject):
             prepared = result
             if getattr(self.window, "_background_update", None):
                 result = {"error": "update_in_progress"}
-            elif self.window.exiting or QApplication.activeModalWidget() or self.prompts:
+            elif self.window.exiting or QApplication.activeModalWidget():
                 result = {"error": "desktop_busy"}
             elif isinstance(prepared, dict) and "error" in prepared:
                 result = prepared
@@ -372,71 +367,8 @@ class Host(QObject):
     def expire(self):
         now = time.monotonic()
         for key, (start, item) in list(self.jobs.items()):
-            if item["status"] == "confirmation_required" and now - start >= 120:
-                self.jobs[key] = (now, {**item, "status": "expired"})
-                if key in self.prompts:
-                    self.prompts[key].reject()
-            elif item["status"] != "running" and now - start >= 600:
+            if item["status"] != "running" and now - start >= 600:
                 del self.jobs[key]
-
-    def same_plugin(self, plugin, binding):
-        ext = self.window.extensions
-        try:
-            if binding is None:
-                return plugin not in ext.registry.keys()
-            pkg, on = ext.registry.read(plugin)
-            return ext.entries.get(plugin) == binding and pkg.digest == binding[2] and on == binding[1]
-        except (OSError, ValueError, KeyError):
-            return False
-
-    def prompt(self, key, b, args):
-        dlg = QDialog(self.window)
-        dlg.setAttribute(Qt.WA_DeleteOnClose)
-        dlg.setWindowTitle("AI 请求  ·  仅本次有效")
-        dlg.resize(580, 400)
-        layout = QVBoxLayout(dlg)
-        layout.addWidget(QLabel("请核对操作和所有参数。两分钟内未批准会自动取消。"))
-        text = QPlainTextEdit()
-        text.setReadOnly(True)
-        ext = self.window.extensions
-        plugin = args.get("plugin_id") if b.spec["name"].startswith("plugins.") else None
-        binding = ext.entries.get(plugin) if plugin else None
-        data = f"{b.source}    {b.spec['name']}\n{b.spec['description']}\n\n"
-        if binding:
-            data += f"{binding[0]['name']}    {binding[0].get('version', '')}\n{binding[2]}\n\n"
-        text.setPlainText(data + json.dumps(args, indent=2, ensure_ascii=False))
-        layout.addWidget(text)
-        buttons = QDialogButtonBox(QDialogButtonBox.Cancel)
-        yes = buttons.addButton("允许本次操作", QDialogButtonBox.AcceptRole)
-        yes.setAutoDefault(False)
-        buttons.button(QDialogButtonBox.Cancel).setDefault(True)
-        buttons.accepted.connect(dlg.accept)
-        buttons.rejected.connect(dlg.reject)
-        layout.addWidget(buttons)
-        self.prompts[key] = dlg
-
-        def finish(ok):
-            self.prompts.pop(key, None)
-            if key not in self.jobs:
-                return
-            start, item = self.jobs[key]
-            if item["status"] != "confirmation_required":
-                return
-            state = "rejected"
-            if time.monotonic() - start >= 120:
-                state = "expired"
-            elif ok and not self.window.exiting and self.server.isListening():
-                state = "plugin_changed"
-                if self.bindings().get(b.spec["name"]) == b:
-                    if not plugin or self.same_plugin(plugin, binding):
-                        state = "running"
-            self.jobs[key] = (time.monotonic(), {**item, "status": state})
-            if state == "running":
-                self.execute(key, b, args)
-
-        dlg.finished.connect(finish)
-        self.window.restore()
-        dlg.open()
 
     def show(self):
         if self.dialog is None:
@@ -467,7 +399,7 @@ class Inspector(QDialog):
         self.copy.clicked.connect(self.copy_config)
         bar.addWidget(self.copy)
         body.addLayout(bar)
-        note = QLabel("只连接可信客户端。打印看板记录项目进度，不控制设备。标有「人工确认」的操作须在这里批准。")
+        note = QLabel("同一 Windows 用户的本机请求直接执行，不再逐次弹窗。请只连接可信客户端。打印看板只记录进度。")
         note.setWordWrap(True)
         body.addWidget(note)
         self.search = QLineEdit()

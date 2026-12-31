@@ -130,7 +130,7 @@ class SilentPlugins(unittest.TestCase):
         outcome = host.dispatch({"name": "app.request_status", "arguments": {"request_id": request["request_id"]}})
         self.assertEqual(outcome["status"], "completed")
         self.assertEqual(outcome["result"]["sha256"], pkg.digest)
-        self.assertFalse(host.prompts)
+        self.assertIsNone(QApplication.activeModalWidget())
         self.assertFalse(self.window.isVisible())
         self.assertEqual(self.registry.read(pkg.key)[0].digest, pkg.digest)
 
