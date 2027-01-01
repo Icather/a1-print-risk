@@ -1,6 +1,7 @@
 """The board may retire the two known pages only, once, after a verified transition."""
 from pathlib import Path
 import tempfile
+import importlib.util
 import unittest
 from unittest.mock import patch
 import io
@@ -37,6 +38,7 @@ class BoardTransitionTests(unittest.TestCase):
     def stage(self):
         return change.stage_board(self.home, self.data, self.digest, registry=self.reg)
 
+    @unittest.skipUnless(importlib.util.find_spec("PySide6"), "the desktop installer requires QtCore.QLockFile")
     def run_plan(self, data=None):
         return change.apply_board(self.home, data or self.data, registry=self.reg)
 

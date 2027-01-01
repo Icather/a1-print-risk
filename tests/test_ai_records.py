@@ -1,5 +1,6 @@
 import csv
 import hashlib
+import importlib.util
 import io
 import json
 import tempfile
@@ -154,6 +155,9 @@ class RecordToolsTests(unittest.TestCase):
         self.assertEqual(candidates[0]['record_id'], self.key)
         self.assertEqual(candidates[0]['size_bytes'], path.stat().st_size)
         self.assertNotIn(blob, json.dumps(candidates))
+
+    @unittest.skipUnless(importlib.util.find_spec("PySide6"), "the cleanup dialog requires the desktop extra")
+    def test_desktop_video_cleanup_initial_state(self):
         self.assertEqual(self.call('video.cleanup_status')['status'], 'idle')
 
     def test_offline_backup_restore_and_summary(self):

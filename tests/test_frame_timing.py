@@ -1,7 +1,11 @@
 """Clock timing and rendering regressions. No real screens or printers required."""
+import importlib.util
 import os
 import unittest
 from unittest.mock import Mock, patch
+
+if importlib.util.find_spec("PySide6") is None:
+    raise unittest.SkipTest("install the desktop extra for native UI tests")
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 from PySide6.QtCore import QEvent, Qt

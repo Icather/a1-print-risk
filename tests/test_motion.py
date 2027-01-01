@@ -1,6 +1,10 @@
 """Exercise real Qt input and animation targets using only an isolated application."""
+import importlib.util
 import os
 import unittest
+
+if importlib.util.find_spec("PySide6") is None:
+    raise unittest.SkipTest("install the desktop extra for native UI tests")
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 from PySide6.QtCore import Qt, QPoint, QPointF

@@ -584,4 +584,3 @@ class BackgroundUpdates(unittest.TestCase):
         self.assertFalse((self.root / privacy.SPOOL).exists())
         self.assertEqual(pointer.read_bytes(), before)
         self.assertEqual(record_file.read_bytes(), b"before\nafter\n")
-

@@ -3,6 +3,7 @@ import io
 import json
 from pathlib import Path
 import tempfile
+import importlib.util
 import unittest
 from unittest.mock import patch
 from zipfile import ZipFile
@@ -38,6 +39,7 @@ class DeferredPairTests(unittest.TestCase):
     def stage(self):
         return upgrade.stage(self.home, self.home, self.bundle, self.approved, registry=self.reg)
 
+    @unittest.skipUnless(importlib.util.find_spec("PySide6"), "the desktop installer requires QtCore.QLockFile")
     def apply(self, home=None):
         return upgrade.apply_pending(home or self.home, self.home, registry=self.reg, bundled=self.bundle)
 
